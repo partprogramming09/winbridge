@@ -138,6 +138,45 @@ winbridge jobs run ui App=ise Action=click "Name=Nuevo script"  # Invoke, Toggle
 
 `click` falla si no hay ninguno habilitado con ese nombre o hay varios (se ven con `list`). Muchos programas clásicos (el diálogo de `winver`, el Mapa de caracteres, Conexión a Escritorio remoto) exponen sus botones como `Pane` sin patrón de pulsación: `click` lo dice e indica las coordenadas para usar `Click` del agente. Verificado en el laptop: `list` en `winver`, `charmap`, `mstsc` e `ise` (paquete de ejemplo); `click` pulsó "Nuevo script" en ISE (apareció la pestaña `Sin título1.ps1`) y rechazó un elemento inexistente y uno deshabilitado; `Click` por coordenadas de `list` cerró `winver`.
 
+## Compilar y probar (`build-test`)
+
+Paquete opcional: el trabajo `build-test` solo aparece si algún paquete declara `projects`. El agente nombra el proyecto, nunca una ruta ni un comando.
+
+```json
+{ "projects": { "demo": { "path": "C:\\src\\demo", "timeout_s": 600,
+    "build": { "exe": "C:\\Program Files\\Go\\bin\\go.exe", "args": ["build", "./..."] },
+    "test":  { "exe": "C:\\Program Files\\Go\\bin\\go.exe", "args": ["test", "./..."] } } },
+  "jobs": {} }
+```
+
+```sh
+winbridge jobs run build-test Project=demo Step=all     # build, test o all
+```
+
+- Se ejecuta sin elevación (con el token del escritorio del usuario), en la carpeta `path`, y devuelve la salida capturada y el código de salida; un tiempo agotado nunca cuenta como éxito.
+- Límites: `timeout_s` entre 1 y 3600 por paso (600 por defecto); `exe` con letra de unidad y, fuera de Windows y Program Files, con `sha256` (que se vuelve a comprobar al ejecutar); `args` es una lista fija, el agente no añade argumentos.
+- `doctor` avisa (`projects_write`) si la carpeta de un proyecto queda dentro de una carpeta de escritura de `[files]`: el agente podría reescribir lo que se compila. Ejemplo en `bootstrap\jobs\examples\build-test`.
+
+## Medir FPS (`gpu-bench`)
+
+Paquete opcional: el trabajo `gpu-bench` solo aparece si hay `tools.presentmon`. Mide una app **del registro `apps`** con PresentMon durante N segundos.
+
+```json
+{ "tools": { "presentmon": { "path": "C:\\Tools\\PresentMon\\PresentMon.exe", "sha256": "…64 hex (obligatorio)" } }, "jobs": {} }
+```
+
+```sh
+winbridge jobs run gpu-bench App=juego Seconds=10
+# {"app":"juego","seconds":10,"frames":1234,"avg_fps":123.4,"low1_fps":98.7,"p99_ms":11.52}
+```
+
+- `Seconds` va de 5 a 120 (10 por defecto). Si la app ya la abrió `app-run`, se mide esa y no se cierra, sin calentamiento; si no, el trabajo la abre, espera solo 3 s de calentamiento y la cierra al terminar. Para medir con la app estabilizada (shaders, cargas), ábrela antes con `app-run` y espera lo que necesite.
+- Sin elevación: el usuario del escritorio debe estar en el grupo **Performance Log Users** (cerrar sesión y volver a entrar tras agregarlo). Si no, el error lo dice. `doctor` lo avisa (`presentmon`), y falla si el archivo falta o su hash no coincide.
+- El CSV de PresentMon va a una carpeta nueva dentro del `TEMP` **del usuario** (se pregunta a su entorno) y se borra al terminar: PresentMon corre sin elevación y no escribe en el `TEMP` del ejecutor (medido en el PC, 2026-12-12: sin CSV). La carpeta la crea y la borra el propio usuario (`mkdir` y `rd /s /q` con su token), nunca el ejecutor elevado; ese `TEMP` debe ser una ruta local con letra de unidad (sin UNC, `\\?\`, `..` ni caracteres de `cmd`), y si la carpeta o el CSV pasan a ser un enlace (`ReparsePoint`) el trabajo falla sin leerlos.
+- Error claro si la sesión está bloqueada y si no se capturó ningún fotograma (la app no dibuja en 3D o su ventana no es visible; `winver` no presenta fotogramas).
+- Mide fotogramas **presentados** (`MsBetweenPresents`, o `FrameTime` si falta), no los que llegan a la pantalla: con V-Sync o limitador coinciden; sin ellos puede haber más presentados que mostrados.
+- `avg_fps` = 1000 / media; `low1_fps` = 1000 / media del 1 % de fotogramas más lentos; `p99_ms` = percentil 99 del tiempo de fotograma. Ejemplo en `bootstrap\jobs\examples\gpu-bench`.
+
 ## Límites de seguridad conocidos
 
 - **El ejecutor corre con la misma cuenta que el agente** (con privilegios elevados), y UAC no es una frontera de seguridad frente a un proceso de esa cuenta. Una cuenta de administrador aparte no sirve: una tarea interactiva solo corre en la sesión de su propia cuenta, y los trabajos necesitan la sesión de escritorio (juegos, ventanas de `app-run`, PresentMon).

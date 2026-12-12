@@ -430,7 +430,7 @@ def test_jobs_installer_pins_the_runner_hash():
     assert "ReadAllBytes" in installer and "WriteAllBytes" in installer
     # The bytes that were hashed are the bytes that get written: no second read of runner.ps1 after the check.
     assert "[IO.File]::WriteAllBytes((Join-Path $Root 'runner.ps1'), $runnerBytes)" in installer
-    assert installer.count("ReadAllBytes") == 1
+    assert len(re.findall(r"ReadAllBytes\([^\n]*runner\.ps1", installer)) == 1
     assert not re.search(r"Copy-Item[^\n]*runner\.ps1", installer)
     assert "[ValidatePattern('^[A-Fa-f0-9]{64}$')][string]$RunnerSha256" in installer
     update = _read(BOOTSTRAP / "scripts" / "Update-WinBridgeGo.ps1")
@@ -502,3 +502,12 @@ def test_files_setter_validates_roots_and_checks_with_the_agent():
     assert "Assert-WinBridgeLocalConfig" in setter
     assert "Set-WinBridgeConsoleQuiet" in setter
     assert all(ord(c) < 128 for c in setter), "PowerShell 5.1 reads a file without BOM badly: keep it ASCII"
+
+
+def test_gpu_bench_writes_its_capture_in_the_users_temp():
+    # The runner's TEMP is admin-only; the unelevated PresentMon wrote no CSV there (measured on the host, 2026-12-12).
+    script = _read(BOOTSTRAP / "jobs" / "packages" / "gpu-bench" / "scripts" / "gpu-bench.ps1")
+    assert not re.search(r"\$env:(TEMP|TMP)\b", script)
+    # The elevated runner never deletes recursively in a folder the user writes: the user's own rd does it.
+    assert not re.search(r"Remove-Item[^\n]*\$work", script)
+    assert "Test-WinBridgeUserTemp -Path $userTemp" in script

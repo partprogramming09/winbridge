@@ -56,6 +56,61 @@ function New-WinBridgeFilesWriteCheck {
     return (New-WinBridgeCheck -Name 'files_write' -Status 'WARN' -Detail ('write access is enabled for: ' + ($roots -join ', ')))
 }
 
+# PresentMon is opt-in (tools.presentmon of the jobs manifest). Its hash is the one the job checks before running it.
+function New-WinBridgePresentMonCheck {
+    param(
+        $Tool,
+        [bool]$InPerfLogUsers = $true,
+        [string]$ActualHash = ''
+    )
+    if ($null -eq $Tool) { return $null }
+    if (-not (Test-Path -LiteralPath ([string]$Tool.path) -PathType Leaf)) {
+        return (New-WinBridgeCheck -Name 'presentmon' -Status 'FAIL' -Detail 'presentmon is missing')
+    }
+    if (-not $ActualHash) { $ActualHash = (Get-FileHash -LiteralPath ([string]$Tool.path) -Algorithm SHA256).Hash }
+    if ($ActualHash -ine [string]$Tool.sha256) {
+        return (New-WinBridgeCheck -Name 'presentmon' -Status 'FAIL' -Detail 'presentmon hash does not match the jobs manifest')
+    }
+    if (-not $InPerfLogUsers) {
+        return (New-WinBridgeCheck -Name 'presentmon' -Status 'WARN' -Detail 'add the user to Performance Log Users so gpu-bench can trace without elevation, then sign out and in')
+    }
+    return (New-WinBridgeCheck -Name 'presentmon' -Status 'OK' -Detail 'present, hash matches, user can trace without elevation')
+}
+
+# True/false for the owner of the desktop shell, null when the group or the owner cannot be read.
+function Get-WinBridgeInPerfLogUsers {
+    try {
+        $session = (Get-Process -Id $PID).SessionId
+        $shell = Get-Process explorer -ErrorAction Stop | Where-Object { $_.SessionId -eq $session } | Select-Object -First 1
+        $owner = (Invoke-CimMethod -InputObject (Get-CimInstance Win32_Process -Filter ('ProcessId=' + $shell.Id)) -MethodName GetOwnerSid).Sid
+        # A group added to the user reaches its tokens only after signing out and in: when the doctor runs as that same
+        # user, its own token tells what gpu-bench will get; the member list would say yes too early.
+        $me = [Security.Principal.WindowsIdentity]::GetCurrent()
+        if ($me.User.Value -eq $owner) { return [bool]($me.Groups | Where-Object { $_.Value -eq 'S-1-5-32-559' }) }
+        $members = @(Get-LocalGroupMember -SID 'S-1-5-32-559' -ErrorAction Stop)
+        return [bool]($members | Where-Object { $_.SID.Value -eq $owner })
+    } catch {
+        return $null
+    }
+}
+
+# A project folder inside a [files] write folder lets the agent rewrite what build-test compiles.
+function New-WinBridgeProjectsWriteCheck {
+    param(
+        [AllowEmptyCollection()][string[]]$ProjectPaths = @(),
+        [AllowEmptyCollection()][string[]]$WriteRoots = @()
+    )
+    # The separator at the end keeps C:\src\demo2 from counting as inside C:\src\demo.
+    $norm = { param($p) (([string]$p).Replace('/', '\').TrimEnd('\')) + '\' }
+    $rootsNorm = @($WriteRoots | Where-Object { $_ } | ForEach-Object { & $norm $_ })
+    $hits = @($ProjectPaths | Where-Object { $_ } | Where-Object {
+        $project = & $norm $_
+        @($rootsNorm | Where-Object { $project.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
+    })
+    if ($hits.Count -eq 0) { return $null }
+    return (New-WinBridgeCheck -Name 'projects_write' -Status 'WARN' -Detail ('project folder is inside a [files] write folder: ' + ($hits -join ', ')))
+}
+
 function Invoke-WinBridgeDoctor {
     param([switch]$PrePairing, [switch]$SkipSsh)
 
@@ -141,6 +196,30 @@ function Invoke-WinBridgeDoctor {
         if ($configSummary.PSObject.Properties['write_roots']) { # absent in the Python summary and in older agents
             $filesWrite = New-WinBridgeFilesWriteCheck -WriteRoots @($configSummary.write_roots)
             if ($null -ne $filesWrite) { $checks.Add($filesWrite) }
+        }
+    }
+
+    # Opt-in registries of the jobs manifest; without a readable manifest there is nothing to check.
+    $jobsManifest = $null
+    try {
+        $jobsManifestPath = Join-Path $env:ProgramData 'WinBridgeJobs\manifest.json'
+        if (Test-Path -LiteralPath $jobsManifestPath -PathType Leaf) { $jobsManifest = Get-Content -LiteralPath $jobsManifestPath -Raw | ConvertFrom-Json }
+    } catch { $jobsManifest = $null }
+    if ($jobsManifest) {
+        $presentMon = if ($jobsManifest.PSObject.Properties['tools'] -and $jobsManifest.tools) { $jobsManifest.tools.PSObject.Properties['presentmon'] } else { $null }
+        if ($presentMon) {
+            $inGroup = Get-WinBridgeInPerfLogUsers
+            if ($null -eq $inGroup) {
+                $checks.Add((New-WinBridgeCheck -Name 'presentmon' -Status 'WARN' -Detail 'could not read Performance Log Users'))
+            } else {
+                $pmCheck = New-WinBridgePresentMonCheck -Tool $presentMon.Value -InPerfLogUsers $inGroup
+                if ($null -ne $pmCheck) { $checks.Add($pmCheck) }
+            }
+        }
+        if ($jobsManifest.PSObject.Properties['projects'] -and $jobsManifest.projects -and $null -ne $configSummary -and $configSummary.PSObject.Properties['write_roots']) {
+            $projectPaths = @($jobsManifest.projects.PSObject.Properties | ForEach-Object { [string]$_.Value.path })
+            $projectsWrite = New-WinBridgeProjectsWriteCheck -ProjectPaths $projectPaths -WriteRoots @($configSummary.write_roots)
+            if ($null -ne $projectsWrite) { $checks.Add($projectsWrite) }
         }
     }
 
