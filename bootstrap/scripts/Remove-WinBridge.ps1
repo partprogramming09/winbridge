@@ -31,21 +31,8 @@ try {
 
     Unregister-WinBridgeTask
     Stop-WinBridgeTask | Out-Null
-    $supervisorPid = Join-Path $root 'state\supervisor.pid'
-    $deadline = (Get-Date).AddSeconds(20)
-    while ((Test-Path -LiteralPath $supervisorPid) -and ((Get-Date) -lt $deadline)) {
-        Start-Sleep -Milliseconds 500
-    }
+    Stop-WinBridgeSupervisor -WaitSeconds 20 | Out-Null
     Stop-WinBridgeStaleServer | Out-Null
-    $supervisor = Get-WinBridgeProcessFromPidFile -Path $supervisorPid
-    if ($null -ne $supervisor) {
-        try {
-            Stop-Process -Id $supervisor.ProcessId -Force -ErrorAction Stop
-            Write-WinBridgeWarn ('Stopped supervisor process ' + $supervisor.ProcessId + '.')
-        } catch {
-            Write-WinBridgeWarn ('Could not stop supervisor process: ' + $_.Exception.Message)
-        }
-    }
 
     if (-not $KeepCredential) {
         try {

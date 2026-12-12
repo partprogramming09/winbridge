@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-11
+
 ### Added
 
 - Opt-in file tools `ListFiles` and `ReadFile`, only when `local.toml` has a `[files]` table with `read_roots`
@@ -20,6 +22,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   through a handle on the checked folder, so a link swapped in meanwhile cannot redirect it. A write folder is also readable;
   a read folder inside a write folder is refused at start. `doctor` reports `files_write` as a warning while any write folder
   exists, and as a failure if one is missing.
+
+- `Click`, `Type` and `Shortcut` accept optional `waitMs` (0–10000) and `snapshot` (boolean) parameters to wait and capture in a single call.
+- `Processes` now defaults `limit` to 50 (1–500) and returns `{processes: [...], omitted: N}` so callers know how many entries were truncated.
+- MCP 2026-07-28 support: upgraded `go-sdk` to `v1.9.1`, switched `/mcp` to stateless mode (`server/discover`, still accepting legacy `2025-03-26` `initialize` without session headers), updated server `instructions`, added `idempotentHint` to read-only tools and `Wait`, and added `outputSchema` + `structuredContent` (keeping text `Content`) to `GetSystemInfo`, `Diagnose`, `ListJobs` and `JobStatus`.
+- CLI (`winbridge`) now probes `server/discover` with MCP 2026-07-28 `_meta` and falls back to `2025-03-26` `initialize` only on JSON-RPC `-32601` (method not found).
+- Recipes (MCP prompts) shown in Claude Code as `/mcp__winbridge__<recipe>` and built from the host's real state:
+  `ui-check` (focus a window, act, verify), `remote-build` (run an allowed job, wait, find the first error) and `log-debug`
+  (read the end of a log inside the readable folders). Every argument is optional: without one the recipe has the agent
+  discover the window, job or newest file. A value with spaces goes in quotes, and each argument's help says so.
+- Resource `winbridge://jobs/{id}/log` with the tail of a job's stdout; `JobStatus` and `WaitJob` link it.
+
+### Fixed
+
+- The CLI sends the `Mcp-Name` header for `prompts/get` and `resources/read` too.
 
 ## [0.1.0] - 2026-11-14
 

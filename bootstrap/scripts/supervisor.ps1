@@ -18,7 +18,9 @@ try {
     $mutex = New-Object System.Threading.Mutex($false, 'Local\WinBridgeSupervisor')
     $hasMutex = $mutex.WaitOne(0)
 } catch {
-    $hasMutex = $false
+    # A supervisor killed while holding the mutex leaves it abandoned; WaitOne then throws but hands ownership over.
+    $hasMutex = ($_.Exception -is [System.Threading.AbandonedMutexException]) -or
+        ($_.Exception.InnerException -is [System.Threading.AbandonedMutexException])
 }
 if (-not $hasMutex) {
     Write-WinBridgeLog -Message 'Another WinBridge supervisor is already running.' -Name 'supervisor' -Level 'WARN'

@@ -32,8 +32,9 @@ commit no sirve; sigue visible en `git log -p`.
    avisa y omite esa comprobación. Un clon superficial (`--depth`) sigue fallando, porque ahí la falta de commits es un
    error de quien clonó y no una consecuencia de esta decisión.
 6. **`main` está protegida:** sin force-push ni borrado, historial lineal y CI obligatoria.
-7. **El release lo publica una automatización, no una persona.** Al etiquetar `v0.1.0`, `.github/workflows/release.yml`
-   compila los binarios y publica `SHA256SUMS` y una atestación de procedencia. Cómo se verifica está en
+7. **El release lo publica una automatización, no una persona.** Al etiquetar `winbridge-vX.Y.Z` (las `v*` son de
+   upstream), `.github/workflows/release.yml` compila los binarios y publica `SHA256SUMS` y una atestación de
+   procedencia. Cómo se verifica está en
    [operar-winbridge.md](../guides/operar-winbridge.md).
 
 ## Alternativas

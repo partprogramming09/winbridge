@@ -36,7 +36,12 @@ var contract = map[string]toolSpec{
 }
 
 // extraParams are parameters an implementation may add on top of the contract.
-var extraParams = map[string][]string{"Snapshot": {"region"}, "Type": {"method"}}
+var extraParams = map[string][]string{
+	"Snapshot": {"region"},
+	"Type":     {"method", "waitMs", "snapshot"},
+	"Click":    {"waitMs", "snapshot"},
+	"Shortcut": {"waitMs", "snapshot"},
+}
 
 // bearer adds the Authorization header to every request.
 type bearer struct{ key string }

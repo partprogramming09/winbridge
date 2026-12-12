@@ -446,6 +446,30 @@ try {
         }
     }
 
+    Test-Case 'the Go agent is selected by state\agent.txt, or when no Python venv is left' {
+        $goExe = Get-WinBridgePath 'app\go\winbridge-agent.exe'
+        $venvPython = Get-WinBridgePath 'app\venv\Scripts\python.exe'
+        $flag = Get-WinBridgePath 'state\agent.txt'
+        $made = @($goExe, $venvPython, $flag)
+        try {
+            $cases = @(
+                @{ Go = $true; Venv = $true; Flag = 'go'; Expected = $true; Name = 'go flag with a leftover venv' },
+                @{ Go = $true; Venv = $true; Flag = 'python'; Expected = $false; Name = 'python flag' },
+                @{ Go = $true; Venv = $false; Flag = $null; Expected = $true; Name = 'Go-only install without a flag' },
+                @{ Go = $false; Venv = $true; Flag = 'go'; Expected = $false; Name = 'go flag without the executable' }
+            )
+            foreach ($case in $cases) {
+                foreach ($path in $made) { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
+                if ($case.Go) { New-Item -ItemType File -Path $goExe -Force | Out-Null }
+                if ($case.Venv) { New-Item -ItemType File -Path $venvPython -Force | Out-Null }
+                if ($case.Flag) { New-Item -ItemType File -Path $flag -Force -Value $case.Flag | Out-Null }
+                Assert-Equal -Expected $case.Expected -Actual (Test-WinBridgeGoSelected) -Name $case.Name
+            }
+        } finally {
+            foreach ($path in $made) { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
+        }
+    }
+
     Test-Case 'a native command that writes to stderr is captured, not thrown, under ErrorActionPreference Stop' {
         $self = (Get-Process -Id $PID).Path
         $previous = $ErrorActionPreference

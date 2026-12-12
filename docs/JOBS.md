@@ -18,6 +18,7 @@ El diseño, las decisiones y el estado de la implementación se llevan en la doc
 | `runner.ps1` | laptop, tarea `WinBridgeJobs-Run` (elevada, interactiva, siempre viva) | Lee `inbox\`, valida contra `manifest.json`, ejecuta, escribe `out\` |
 | `Install-WinBridgeJobs.ps1` | laptop, administrador | Crea la carpeta con permisos por SID, copia paquetes, escribe el manifiesto con los hashes, registra la tarea (`-Update`: sin tareas) |
 | `Set-WinBridgeJobs.ps1` | laptop, usuario | Escribe `[jobs] root = '...'` en `local.toml`, valida con el agente y reinicia |
+| Recurso `winbridge://jobs/{id}/log` | agente Go (`agent/internal/tools/jobs.go`) | Salida estándar de un trabajo, leída como texto por un cliente MCP. Ver [Leer el log desde un cliente MCP](#leer-el-log-desde-un-cliente-mcp) |
 | `winbridge jobs ...`, `winbridge call ...` | Mac (`cli/`) | Cliente único para personas y scripts |
 
 ## Carpeta del ejecutor (`C:\ProgramData\WinBridgeJobs`)
@@ -59,6 +60,23 @@ winbridge call Wait -args '{"seconds":1}'
 ```
 
 `run` sale con error si el trabajo no termina `done`. Las consultas de solo lectura se reintentan dos veces ante un fallo de red; `submit` y `cancel` nunca, para no duplicar.
+
+## Leer el log desde un cliente MCP
+
+Un cliente MCP (por ejemplo Claude) puede pedir la salida de un trabajo por su dirección, `winbridge://jobs/<id>/log`,
+como si fuera un archivo. Eso es un *recurso MCP*: un dato que el cliente lee sin ejecutar nada ni crear un trabajo.
+
+Ejemplo: el trabajo `j20261211T101500-a1b2c3` ha escrito 300 KiB (307 200 bytes) en su salida. Al leer el recurso llega
+primero la línea `[truncated: showing last 262144 of 307200 bytes]` y después los últimos 256 KiB. Para ver el principio
+no hay recurso: `JobStatus` con `offset` lee el log por tramos.
+
+- Solo muestra la salida estándar (`out\<id>.log`). Los errores van en el campo `Stderr` de `JobStatus`, hasta 4 KiB.
+- Sin salida todavía, el recurso está vacío.
+- El `id` se valida igual que en `JobStatus`; un id que no corresponde a un trabajo conocido da error.
+- Se lee a través de `os.OpenRoot` sobre `out\`: un enlace dentro de esa carpeta no permite leer fuera de ella.
+- `JobStatus` y `WaitJob` enlazan este recurso en su respuesta, así que un cliente puede abrirlo sin construir la dirección.
+- El prompt `remote-build` usa este recurso para buscar el primer error (ver [AGENT-CONTRACT.md](AGENT-CONTRACT.md)).
+- Solo existe con `[jobs]` configurado. No toca el escritorio; su comportamiento con la sesión bloqueada no está verificado.
 
 ## Con la pantalla bloqueada
 

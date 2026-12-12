@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -18,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -234,8 +236,11 @@ func newID() (string, error) {
 	return "j" + time.Now().UTC().Format("20060102T150405") + "-" + hex.EncodeToString(b), nil
 }
 
+// A reserved device name as the id would make out\NUL.status.json open the device on Windows instead of a file.
+var reservedID = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9])$`)
+
 func checkID(id string) error {
-	if !idPattern.MatchString(id) {
+	if !idPattern.MatchString(id) || reservedID.MatchString(id) {
 		return errors.New("invalid job id")
 	}
 	return nil
@@ -259,6 +264,57 @@ func (s *Store) Status(id string, offset int64, limit int) (Status, error) {
 	st.Log, st.LogSize, st.NextOffset = readRange(filepath.Join(s.root, "out", id+".log"), offset, limit)
 	st.Stderr, _, _ = readRange(filepath.Join(s.root, "out", id+".err.log"), 0, maxErrLog)
 	return st, nil
+}
+
+// LogTail returns the last max bytes of the job's log and the full log size. The cut moves forward to the next UTF-8
+// boundary so the text never starts inside a character. The id is checked and must name a known job before any path
+// is built, so a hostile id cannot reach a file outside out\.
+func (s *Store) LogTail(id string, max int64) (string, int64, bool, error) {
+	if err := checkID(id); err != nil {
+		return "", 0, false, err
+	}
+	if _, err := s.state(id); err != nil {
+		return "", 0, false, err
+	}
+	if max <= 0 {
+		return "", 0, false, errors.New("max must be positive")
+	}
+	// The log is opened through a root so a symlink planted in out\ cannot point the read outside it.
+	root, err := os.OpenRoot(filepath.Join(s.root, "out"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", 0, false, nil
+	}
+	if err != nil {
+		return "", 0, false, err
+	}
+	defer root.Close()
+	f, err := root.Open(id + ".log")
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", 0, false, nil
+	}
+	if err != nil {
+		return "", 0, false, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return "", 0, false, err
+	}
+	size := info.Size()
+	start := int64(0)
+	if size > max {
+		start = size - max
+	}
+	buf := make([]byte, size-start)
+	n, _ := f.ReadAt(buf, start)
+	buf = buf[:n]
+	skip := 0
+	if start > 0 {
+		for skip < len(buf) && skip < utf8.UTFMax && !utf8.RuneStart(buf[skip]) {
+			skip++
+		}
+	}
+	return string(buf[skip:]), size, start > 0, nil
 }
 
 // state reads out\<id>.status.json, or reports queued when only the request exists.

@@ -32,7 +32,7 @@ import (
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
-var version = "0.2.0-dev"
+var version = "0.3.0-dev"
 
 const upstream = "native-go"
 
@@ -156,6 +156,7 @@ func run(args []string, getenv func(string) string) error {
 	}
 	if fileStore != nil {
 		opts.Files = fileStore
+		opts.FileRoots = append(append([]string(nil), cfg.Files.ReadRoots...), cfg.Files.WriteRoots...)
 	}
 	opts.Procs = procs.List
 	root := ""

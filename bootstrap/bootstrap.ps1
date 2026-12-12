@@ -288,7 +288,13 @@ function Invoke-WinBridgeBootstrap {
     }
 
     # ---- Supervisor task -------------------------------------------------
+    # A supervisor started outside the task (by hand, or by a runner without a logon) survives Stop-ScheduledTask
+    # and keeps the mutex, so the new task would exit at once; ask it to stop, then end it. The flag goes below.
+    $stopFlag = Join-Path $root 'state\stop.flag'
+    Ensure-WinBridgeDirectory -Path (Split-Path -Parent $stopFlag)
+    [IO.File]::WriteAllText($stopFlag, (Get-Date).ToString('o'), (New-Object System.Text.UTF8Encoding($false)))
     Stop-WinBridgeTask | Out-Null
+    Stop-WinBridgeSupervisor -WaitSeconds 15 | Out-Null
     Stop-WinBridgeStaleServer | Out-Null
     foreach ($name in @('stop.flag', 'maintenance.flag', 'restart.flag')) {
         $flag = Join-Path $root ('state\' + $name)

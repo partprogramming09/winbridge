@@ -2,7 +2,7 @@ package tools
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/base64"
 	"fmt"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -35,8 +35,7 @@ func registerFiles(s *mcp.Server, e *Env) {
 					if msg, ok := out.(string); ok { // a plain sentence, not JSON: Windows paths would show doubled backslashes
 						return text(msg, false), nil
 					}
-					raw, _ := json.MarshalIndent(out, "", " ")
-					return text(string(raw), false), nil
+					return text(string(compactJSON(out)), false), nil
 				}
 			}
 			return text(name+" error: "+err.Error(), true), nil
@@ -61,25 +60,66 @@ func registerFiles(s *mcp.Server, e *Env) {
 			return map[string]any{"entries": entries, "truncated": truncated}, nil
 		})
 	add("ReadFile", "Read file",
-		"Read a file as UTF-8 text, or as base64 with encoding=base64 for binary files. Returns at most the owner's limit (256 KiB by default) from offset; truncated says there is more. Only folders the owner allowed in [files] are reachable.",
+		"Read a file as UTF-8 text, or as base64 with encoding=base64 for binary files. Returns at most the owner's limit (256 KiB by default) from offset, or the last tail_bytes bytes; truncated says there is more. Only folders the owner allowed in [files] are reachable.",
 		object([]string{"path"}, map[string]any{
-			"path":     pathProp,
-			"encoding": map[string]any{"type": "string", "enum": []string{"utf8", "base64"}, "description": "utf8 (default) or base64."},
-			"offset":   map[string]any{"type": "integer", "description": "Byte offset to start from (default 0)."},
+			"path":       pathProp,
+			"encoding":   map[string]any{"type": "string", "enum": []string{"utf8", "base64"}, "description": "utf8 (default) or base64."},
+			"offset":     map[string]any{"type": "integer", "description": "Byte offset to start from (default 0); cannot be combined with tail_bytes."},
+			"tail_bytes": map[string]any{"type": "integer", "description": "Read the last N bytes of the file; cannot be combined with offset."},
 		}),
 		true, func(a Args) (any, error) {
-			if err := only(a, "path", "encoding", "offset"); err != nil {
+			if err := only(a, "path", "encoding", "offset", "tail_bytes"); err != nil {
 				return nil, err
 			}
 			path, err := a.RequireString("path")
 			if err != nil {
 				return nil, err
 			}
+			_, hasOffset := a["offset"]
+			_, hasTail := a["tail_bytes"]
+			if hasOffset && hasTail {
+				return nil, fmt.Errorf("offset and tail_bytes cannot be used together")
+			}
+			enc := a.String("encoding", "")
+			if hasTail {
+				tailBytes, err := a.Int("tail_bytes", 0)
+				if err != nil {
+					return nil, err
+				}
+				if tailBytes <= 0 {
+					return nil, fmt.Errorf("tail_bytes must be positive")
+				}
+				const maxReadBytes = 256 << 10
+				if tailBytes > maxReadBytes {
+					tailBytes = maxReadBytes
+				}
+				first, err := e.Files.Read(path, enc, 0)
+				if err != nil {
+					return nil, err
+				}
+				if first.Size <= int64(tailBytes) {
+					return first, nil
+				}
+				offset := first.Size - int64(tailBytes)
+				if enc == "" || enc == "utf8" {
+					// size - N may land inside a multi-byte UTF-8 rune; skip continuation bytes.
+					raw, err := e.Files.Read(path, "base64", offset)
+					if err != nil {
+						return nil, err
+					}
+					if b, err := base64.StdEncoding.DecodeString(raw.Data); err == nil {
+						for skip := 0; skip < 3 && skip < len(b) && (b[skip]&0xc0) == 0x80; skip++ {
+							offset++
+						}
+					}
+				}
+				return e.Files.Read(path, enc, offset)
+			}
 			offset, err := a.Int("offset", 0)
 			if err != nil {
 				return nil, err
 			}
-			return e.Files.Read(path, a.String("encoding", ""), int64(offset))
+			return e.Files.Read(path, enc, int64(offset))
 		})
 	add("WriteFile", "Write file",
 		"Write a data file (UTF-8 text, or base64 with encoding=base64) inside a write folder the owner allowed in [files]. Never replaces an existing file unless overwrite=true. Only data extensions are accepted (txt, md, json, csv, log, xml, yaml, yml, toml, ini, html, png, jpg, pdf): no scripts or executables. The parent folder must already exist. Folders that are read-only, and any other path, are refused.",

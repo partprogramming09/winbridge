@@ -70,18 +70,81 @@ type result struct {
 	text       string
 	images     [][]byte
 	structured any
+	failed     bool // the action ran, but a later step failed, so the text must still reach the caller as an error
 }
 
 type handler func(ctx context.Context, e *Env, a Args) (result, error)
 
 type spec struct {
-	name        string
-	title       string
-	description string
-	schema      map[string]any
-	readOnly    bool
-	serialized  bool
-	run         handler
+	name         string
+	title        string
+	description  string
+	schema       map[string]any
+	outputSchema map[string]any
+	readOnly     bool
+	serialized   bool
+	run          handler
+}
+
+// maxAfterWaitMs caps the optional post-action pause, so a single call cannot hang the session for long.
+const maxAfterWaitMs = 10_000
+
+// withAfter validates waitMs and snapshot before acting, then waits and captures on request.
+func withAfter(run handler) handler {
+	return func(ctx context.Context, e *Env, a Args) (result, error) {
+		if v, ok := a["waitMs"]; ok && v != nil {
+			if _, isNumber := v.(float64); !isNumber {
+				return result{}, fmt.Errorf("waitMs must be an integer, got %v", v)
+			}
+		}
+		waitMs, err := a.Int("waitMs", 0)
+		if err != nil {
+			return result{}, err
+		}
+		if waitMs < 0 || waitMs > maxAfterWaitMs {
+			return result{}, fmt.Errorf("waitMs must be between 0 and 10000, got %d", waitMs)
+		}
+		var wantSnapshot bool
+		if v, ok := a["snapshot"]; ok && v != nil {
+			switch s := v.(type) {
+			case bool:
+				wantSnapshot = s
+			case string:
+				switch strings.ToLower(strings.TrimSpace(s)) {
+				case "true", "1", "yes":
+					wantSnapshot = true
+				case "false", "0", "no":
+				default:
+					return result{}, fmt.Errorf("snapshot must be a boolean, got %q", s)
+				}
+			default:
+				return result{}, fmt.Errorf("snapshot must be a boolean, got %v", v)
+			}
+		}
+		delete(a, "waitMs")
+		delete(a, "snapshot")
+		res, err := run(ctx, e, a)
+		if err != nil {
+			return result{}, err
+		}
+		if waitMs > 0 {
+			if err := e.Sleep(ctx, time.Duration(waitMs)*time.Millisecond); err != nil {
+				res.text += "; cancelled while waiting: " + err.Error()
+				res.failed = true
+				return res, nil
+			}
+		}
+		if wantSnapshot {
+			snap, err := snapshot(ctx, e, Args{})
+			if err != nil {
+				res.text += "; snapshot failed: " + err.Error()
+				return res, nil
+			}
+			res.images = append(res.images, snap.images...)
+			res.text += "\n\n" + snap.text
+		}
+		return res, nil
+	}
 }
 
 // taskID returns a short random identifier shown in front of every result, as the Python task manager did.
@@ -89,6 +152,12 @@ func taskID() string {
 	b := make([]byte, 6)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+// compactJSON encodes v without indentation, so large answers cost fewer tokens.
+func compactJSON(v any) []byte {
+	raw, _ := json.Marshal(v)
+	return raw
 }
 
 // Register adds the enabled tools to the server in the profile's order.
@@ -104,10 +173,17 @@ func Register(s *mcp.Server, e *Env, enabled []string) {
 		sp := sp
 		no := false
 		s.AddTool(&mcp.Tool{
-			Name:        sp.name,
-			Description: sp.description,
-			InputSchema: sp.schema,
-			Annotations: &mcp.ToolAnnotations{Title: sp.title, ReadOnlyHint: sp.readOnly, OpenWorldHint: &no, DestructiveHint: boolPtr(false)},
+			Name:         sp.name,
+			Description:  sp.description,
+			InputSchema:  sp.schema,
+			OutputSchema: outputSchemaField(sp.outputSchema),
+			Annotations: &mcp.ToolAnnotations{
+				Title:           sp.title,
+				ReadOnlyHint:    sp.readOnly,
+				IdempotentHint:  sp.readOnly,
+				OpenWorldHint:   &no,
+				DestructiveHint: boolPtr(false),
+			},
 		}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			return call(ctx, e, sp, req.Params.Arguments), nil
 		})
@@ -116,10 +192,17 @@ func Register(s *mcp.Server, e *Env, enabled []string) {
 		sp := diagnoseSpec()
 		no := false
 		s.AddTool(&mcp.Tool{
-			Name:        sp.name,
-			Description: sp.description,
-			InputSchema: sp.schema,
-			Annotations: &mcp.ToolAnnotations{Title: sp.title, ReadOnlyHint: true, OpenWorldHint: &no, DestructiveHint: boolPtr(false)},
+			Name:         sp.name,
+			Description:  sp.description,
+			InputSchema:  sp.schema,
+			OutputSchema: outputSchemaField(sp.outputSchema),
+			Annotations: &mcp.ToolAnnotations{
+				Title:           sp.title,
+				ReadOnlyHint:    true,
+				IdempotentHint:  true,
+				OpenWorldHint:   &no,
+				DestructiveHint: boolPtr(false),
+			},
 		}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			return call(ctx, e, sp, req.Params.Arguments), nil
 		})
@@ -158,6 +241,13 @@ func diagnoseSpec() spec {
 			"uptime, memory, whether the Windows session is locked, the result of the last install, and the last log lines " +
 			"of the supervisor and the server (secrets are removed). Use it instead of a screenshot to check the machine.",
 		schema: object(nil, map[string]any{"log_lines": intProp("Log lines per file, 0 to 200 (default 20).")}),
+		outputSchema: map[string]any{
+			"type":                 "object",
+			"additionalProperties": true,
+			"properties": map[string]any{
+				"version": strProp("Agent version."),
+			},
+		},
 	}
 }
 
@@ -176,11 +266,7 @@ func diagnose(_ context.Context, e *Env, a Args) (result, error) {
 		return result{}, fmt.Errorf("log_lines must be between 0 and 200, got %d", lines)
 	}
 	report := e.Diag(lines)
-	text, err := json.MarshalIndent(report, "", "  ")
-	if err != nil {
-		return result{}, err
-	}
-	return result{text: string(text), structured: report}, nil
+	return result{text: string(compactJSON(report)), structured: report}, nil
 }
 
 // needUnlocked fails when the lock screen or a secure desktop is in front, so an input tool never reports success
@@ -268,7 +354,7 @@ func call(ctx context.Context, e *Env, sp spec, raw []byte) *mcp.CallToolResult 
 		content = append(content, &mcp.ImageContent{Data: img, MIMEType: "image/jpeg"})
 	}
 	content = append(content, &mcp.TextContent{Text: fmt.Sprintf("[task:%s] %s", id, res.text)})
-	return &mcp.CallToolResult{Content: content, StructuredContent: res.structured}
+	return &mcp.CallToolResult{IsError: res.failed, Content: content, StructuredContent: res.structured}
 }
 
 // object builds an input schema; required lists the mandatory parameters.
@@ -305,16 +391,18 @@ func specs() []spec {
 			}),
 		},
 		{
-			name: "Click", title: "Click", serialized: true, run: click,
+			name: "Click", title: "Click", serialized: true, run: withAfter(click),
 			description: "Mouse click at screen coordinates. Fails if the Windows session is locked.",
 			schema: object([]string{"x", "y"}, map[string]any{
 				"x": intProp("X coordinate."), "y": intProp("Y coordinate."),
-				"button": strProp("'left', 'right', or 'middle'."),
-				"action": strProp("'click', 'double', or 'hover'."),
+				"button":   strProp("'left', 'right', or 'middle'."),
+				"action":   strProp("'click', 'double', or 'hover'."),
+				"waitMs":   intProp("Milliseconds to wait after the action, 0 to 10000 (default 0)."),
+				"snapshot": boolProp("Include a Snapshot of the screen in this response (default false)."),
 			}),
 		},
 		{
-			name: "Type", title: "Type", serialized: true, run: typeText,
+			name: "Type", title: "Type", serialized: true, run: withAfter(typeText),
 			description: "Type text, optionally at specific coordinates. Fails if the Windows session is locked. Applications process input a moment after this returns: wait a second before reading the screen.",
 			schema: object([]string{"text"}, map[string]any{
 				"text": strProp("Text to type."),
@@ -322,6 +410,8 @@ func specs() []spec {
 				"clear":       boolProp("Clear existing content first (Ctrl+A, Delete)."),
 				"method":      strProp("'paste' (default): paste through the clipboard, exact for any character, the previous clipboard text is restored. 'keys': one paced input event per character, for fields that block pasting."),
 				"press_enter": boolProp("Press Enter after typing."),
+				"waitMs":      intProp("Milliseconds to wait after the action, 0 to 10000 (default 0)."),
+				"snapshot":    boolProp("Include a Snapshot of the screen in this response (default false)."),
 			}),
 		},
 		{
@@ -344,10 +434,12 @@ func specs() []spec {
 			}),
 		},
 		{
-			name: "Shortcut", title: "Shortcut", serialized: true, run: shortcut,
+			name: "Shortcut", title: "Shortcut", serialized: true, run: withAfter(shortcut),
 			description: "Execute keyboard shortcut. Fails if the Windows session is locked or the key name is unknown.",
 			schema: object([]string{"keys"}, map[string]any{
-				"keys": strProp("Shortcut string, e.g. 'ctrl+c', 'alt+tab', 'win+e'."),
+				"keys":     strProp("Shortcut string, e.g. 'ctrl+c', 'alt+tab', 'win+e'."),
+				"waitMs":   intProp("Milliseconds to wait after the action, 0 to 10000 (default 0)."),
+				"snapshot": boolProp("Include a Snapshot of the screen in this response (default false)."),
 			}),
 		},
 		{
@@ -360,13 +452,21 @@ func specs() []spec {
 		},
 		{
 			name: "Wait", title: "Wait", readOnly: true, run: wait,
-			description: "Pause execution.",
+			description: "Pause for the given seconds (max 300). To wait after Click, Type or Shortcut, pass waitMs (and snapshot) to that tool instead.",
 			schema:      object(nil, map[string]any{"seconds": numProp("Seconds to wait.")}),
 		},
 		{
 			name: "GetSystemInfo", title: "GetSystemInfo", readOnly: true, run: systemInfo,
 			description: "Get system information: CPU, memory, disk, network, uptime, and whether the session is locked.",
 			schema:      object(nil, map[string]any{}),
+			outputSchema: object([]string{"summary", "session"}, map[string]any{
+				"summary": strProp("Formatted system summary (CPU, memory, disk, network, uptime)."),
+				"session": object([]string{"locked", "state", "desktop"}, map[string]any{
+					"locked":  map[string]any{"type": "boolean", "description": "Whether the Windows session is locked."},
+					"state":   strProp("Session state: unlocked or LOCKED."),
+					"desktop": strProp("Active input desktop name."),
+				}),
+			}),
 		},
 	}
 }
@@ -704,5 +804,25 @@ func systemInfo(_ context.Context, e *Env, _ Args) (result, error) {
 	if s.Locked {
 		state = "LOCKED"
 	}
-	return result{text: fmt.Sprintf("%s\n**Session:** %s (input desktop: %s)", text, state, s.Desktop)}, nil
+	structured := map[string]any{
+		"summary": text,
+		"session": map[string]any{
+			"locked":  s.Locked,
+			"state":   state,
+			"desktop": s.Desktop,
+		},
+	}
+	return result{
+		text:       fmt.Sprintf("%s\n**Session:** %s (input desktop: %s)", text, state, s.Desktop),
+		structured: structured,
+	}, nil
+}
+
+// outputSchemaField keeps a missing schema out of tools/list: a nil map stored in the SDK's any field is sent as
+// "outputSchema": null, and strict clients (Claude Code) then reject the whole list.
+func outputSchemaField(schema map[string]any) any {
+	if schema == nil {
+		return nil
+	}
+	return schema
 }
