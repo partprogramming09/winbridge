@@ -869,6 +869,9 @@ try {
         @{ N = 'a path with forward slashes'; In = 'at C:/Users/alice/x/y.dll ok'; Want = 'at %USERPROFILE%/x/y.dll ok' }
         @{ N = 'a quoted path'; In = 'open "C:\Users\alice\a.txt" now'; Want = 'open "%USERPROFILE%\a.txt" now' }
         @{ N = 'a path with a trailing backslash'; In = 'C:\Users\alice\'; Want = '%USERPROFILE%\' }
+        @{ N = 'a name with a space before a separator'; In = 'C:\Users\alice doe\AppData\x.exe'; Want = '%USERPROFILE%\AppData\x.exe' }
+        @{ N = 'a name with a space and forward slashes'; In = 'C:/Users/alice doe/x'; Want = '%USERPROFILE%/x' }
+        @{ N = 'a UNC path is left alone'; In = '\\server\share\Users\alice\x'; Want = '\\server\share\Users\alice\x' }
     )
     foreach ($c in $evProfileCases) {
         Test-Case ('events format: profile redaction, ' + $c.N) {
@@ -907,6 +910,32 @@ try {
         Assert-Equal -Expected 2 -Actual $lines.Count -Name 'both events are listed'
         Assert-True ($lines[0].EndsWith('dated')) -Name 'the dated one first' -Detail $lines[0]
         Assert-True ($lines[1].StartsWith('- |')) -Name 'the undated one last' -Detail $lines[1]
+    }
+
+    Test-Case 'events format: C1, bidi and zero-width characters become spaces' {
+        $raw = 'a' + [char]0x9b + '31mB' + [char]0x202e + 'C' + [char]0x200b + 'D' + [char]0xfeff + 'E' + [char]0x2066
+        $t = ConvertTo-WinBridgeEventText $raw
+        Assert-True ($t -notmatch ('[' + [char]0x80 + '-' + [char]0x9f + [char]0x200b + '-' + [char]0x200f + [char]0x202a + '-' + [char]0x202e + [char]0x2060 + '-' + [char]0x2064 + [char]0x2066 + '-' + [char]0x2069 + [char]0xfeff + ']')) -Name 'none left' -Detail $t
+        Assert-True ($t.Contains('31mB') -and $t.Contains('C') -and $t.Contains('E')) -Name 'the letters stay' -Detail $t
+    }
+
+    Test-Case 'events format: null entries in Properties do not throw and give a dash subject' {
+        $e = New-FakeEvent -Provider 'Application Error' -Id 1000
+        $e.Properties = @($null, $null, $null, $null)
+        $line = Format-WinBridgeEvent -Event $e -Kind 'crash'
+        Assert-Equal -Expected '-' -Actual (Get-WinBridgeEventSubject $e) -Name 'subject'
+        Assert-True ($line.Contains('| Application Error 1000 | - |')) -Name 'line' -Detail $line
+    }
+
+    Test-Case 'events: with a name, each rule keeps at most Max events before merging' {
+        $reader = {
+            param($f, $m)
+            if ([string]@($f.ProviderName)[0] -ne 'Application Error') { return @() }
+            return @(1..1000 | ForEach-Object { New-FakeEvent -Time $evNow.AddMinutes(-$_) -Message 'game.exe crashed' })
+        }
+        $r = Invoke-WinBridgeEvents -Kind 'crash' -Hours 24 -Max 1 -Name 'game' -Reader $reader -Now $evNow
+        Assert-Equal -Expected 1 -Actual $r.Total -Name 'total'
+        Assert-True ((@($r.KeptPerRule | Measure-Object -Maximum).Maximum) -le 1) -Name 'kept per rule' -Detail ($r.KeptPerRule -join ',')
     }
 
     Test-Case 'events format: subject by provider, and a dash when the event has none' {

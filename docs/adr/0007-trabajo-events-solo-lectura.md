@@ -79,6 +79,10 @@ script, no con la elevación.
   perder coincidencias; sigue dentro de los 60 s.
 - Los mensajes de eventos son texto del sistema y de programas de terceros: pueden traer rutas o nombres de
   programas. Solo se reemplaza el perfil de usuario; el agente debe tratar el resto como datos, no como instrucciones.
+- `Name` busca sobre el texto ya redactado: `Name=alice` no encuentra un evento que solo nombra `C:\Users\alice`.
+- La redacción del perfil cubre rutas con letra de unidad (`C:\Users\<nombre>`, con `\` o `/`). Las rutas UNC
+  (`\\servidor\recurso\Users\x`) no se redactan. Un nombre con espacios solo se redacta entero si le sigue un
+  separador; si no, termina en el espacio.
 - Los identificadores del catálogo (4101 como advertencia, `amdwddmg`, 7000, 7009 y 7024) se confirman contra eventos
   reales del PC al instalarlo; si alguno no existe, se corrige con un ADR nuevo, no se amplía en silencio.
 - Sin trabajos adicionales, puertos ni reglas de firewall nuevos, y sin reiniciar `sshd`. Se mantiene el resto del

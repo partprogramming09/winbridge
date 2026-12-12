@@ -45,9 +45,12 @@ function Get-WinBridgeEventFilter {
 function ConvertTo-WinBridgeEventText {
     param([string]$Text)
     if ($null -eq $Text) { return '' }
-    $t = [regex]::Replace($Text, ('[\x00-\x1f\x7f' + [char]0x85 + [char]0x2028 + [char]0x2029 + ']+'), ' ')
-    # The events 1000 and 1001 carry the profile folder, which has the user name in it.
-    $t = [regex]::Replace($t, '(?i)\b[A-Za-z]:[\\/]Users[\\/][^\\/\s"'']*[^\\/\s"''.,;:]([\\/])?', '%USERPROFILE%$1')
+    $ctl = '[\x00-\x1f\x7f-\x9f' + [char]0x2028 + [char]0x2029 + [char]0x200B + '-' + [char]0x200F + [char]0x202A + '-' + [char]0x202E +
+        [char]0x2060 + '-' + [char]0x2064 + [char]0x2066 + '-' + [char]0x2069 + [char]0xFEFF + ']+'
+    $t = [regex]::Replace($Text, $ctl, ' ')
+    # The events 1000 and 1001 carry the profile folder, which has the user name in it. A name may hold spaces only when
+    # a separator follows, otherwise it ends at the space; UNC paths have no drive letter and are not redacted.
+    $t = [regex]::Replace($t, '(?i)\b[A-Za-z]:[\\/]Users[\\/](?:[^\\/:"''\x00-\x1f]{1,64}([\\/])|[^\\/\s"'']*[^\\/\s"''.,;:]([\\/])?)', '%USERPROFILE%$1$2')
     return $t.Trim()
 }
 
@@ -56,6 +59,7 @@ function Get-WinBridgeEventProp {
     $props = @($Event.Properties)
     if ($Index -ge $props.Count) { return '' }
     $p = $props[$Index]
+    if ($null -eq $p) { return '' }
     $v = $p.PSObject.Properties['Value']
     if ($v) { return [string]$v.Value }
     return [string]$p
@@ -111,6 +115,8 @@ function Invoke-WinBridgeEvents {
     # The name is applied after reading, so with a name the reader looks further back than Max events.
     $ask = if ($Name) { 1000 } else { $Max }
     $found = [System.Collections.Generic.List[object]]::new()
+    $keptPerRule = @()
+    $byTime = { if ($null -eq $_.Event.TimeCreated) { [datetime]::MinValue } else { [datetime]$_.Event.TimeCreated } }
     foreach ($rule in $rules) {
         $events = @()
         try {
@@ -118,11 +124,16 @@ function Invoke-WinBridgeEvents {
         } catch {
             if ($_.FullyQualifiedErrorId.StartsWith('NoMatchingEventsFound', [StringComparison]::Ordinal)) { $events = @() } else { throw }
         }
+        $own = [System.Collections.Generic.List[object]]::new()
         foreach ($e in $events) {
-            if (Test-WinBridgeEventName -Event $e -Name $Name) { $found.Add([pscustomobject]@{ Kind = $rule.Kind; Event = $e }) }
+            if (Test-WinBridgeEventName -Event $e -Name $Name) { $own.Add([pscustomobject]@{ Kind = $rule.Kind; Event = $e }) }
         }
+        # Only the newest Max of each rule can reach the final list, so the rest is dropped now to bound memory.
+        $newest = @($own | Sort-Object $byTime -Descending | Select-Object -First $Max)
+        $keptPerRule += $newest.Count
+        foreach ($n in $newest) { $found.Add($n) }
     }
-    $kept = @($found | Sort-Object { if ($null -eq $_.Event.TimeCreated) { [datetime]::MinValue } else { [datetime]$_.Event.TimeCreated } } -Descending | Select-Object -First $Max)
+    $kept = @($found | Sort-Object $byTime -Descending | Select-Object -First $Max)
     $counts = [ordered]@{}
     foreach ($k in $script:WinBridgeEventKinds) { $counts[$k] = 0 }
     $lines = @()
@@ -135,5 +146,5 @@ function Invoke-WinBridgeEvents {
     } else {
         $lines += ('total: {0} eventos ({1})' -f $kept.Count, ((@($counts.Keys | ForEach-Object { $_ + '=' + $counts[$_] })) -join ', '))
     }
-    return [pscustomobject]@{ Lines = $lines; Total = $kept.Count; Counts = $counts }
+    return [pscustomobject]@{ Lines = $lines; Total = $kept.Count; Counts = $counts; KeptPerRule = $keptPerRule }
 }
