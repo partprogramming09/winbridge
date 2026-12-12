@@ -258,11 +258,16 @@ function Stop-WinBridgeSupervisor {
     param([int]$WaitSeconds = 20)
     $pidPath = Get-WinBridgePath 'state\supervisor.pid'
     $deadline = (Get-Date).AddSeconds($WaitSeconds)
-    while ((Test-Path -LiteralPath $pidPath) -and ((Get-Date) -lt $deadline)) {
-        Start-Sleep -Milliseconds 500
-    }
+    # Stop-ScheduledTask ends the supervisor before its finally runs, so its pid file can outlive it: wait on the process.
     $process = Get-WinBridgeProcessFromPidFile -Path $pidPath
-    if ($null -eq $process) { return $false }
+    while ($null -ne $process -and ((Get-Date) -lt $deadline)) {
+        Start-Sleep -Milliseconds 500
+        $process = Get-WinBridgeProcessFromPidFile -Path $pidPath
+    }
+    if ($null -eq $process) {
+        Remove-Item -LiteralPath $pidPath -Force -ErrorAction SilentlyContinue
+        return $false
+    }
     # A pid file left by a dead supervisor may name an unrelated process by now.
     if ([string]$process.CommandLine -notmatch 'supervisor\.ps1') {
         Remove-Item -LiteralPath $pidPath -Force -ErrorAction SilentlyContinue
