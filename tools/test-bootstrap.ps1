@@ -972,6 +972,22 @@ try {
         Assert-Equal -Expected 0 -Actual $r.Total -Name 'total'
     }
 
+    Test-Case 'events run: a provider missing on this PC counts as zero and does not hide the others' {
+        # Get-WinEvent fails the whole query when any listed provider is not installed (seen on a PC without AMD/NVIDIA/Intel drivers).
+        $reader = {
+            param($f, $m)
+            $missing = @('amdkmdag', 'nvlddmkm', 'igfx')
+            if (@($f.ProviderName | Where-Object { $missing -contains $_ }).Count -gt 0) {
+                throw (New-Object Management.Automation.ErrorRecord ([Exception]'no provider'), 'NoMatchingProvidersFound,Microsoft.PowerShell.Commands.GetWinEventCommand', ([Management.Automation.ErrorCategory]::ObjectNotFound), $null)
+            }
+            if (@($f.ProviderName) -contains 'amdwddmg') { return @(New-FakeEvent -Time $evNow.AddMinutes(-2) -Provider 'amdwddmg' -Id 1 -Message 'gpu fault') }
+            return @()
+        }
+        $r = Invoke-WinBridgeEvents -Kind 'gpu' -Hours 24 -Max 10 -Name '' -Reader $reader -Now $evNow
+        Assert-Equal -Expected 1 -Actual $r.Total -Name 'the installed provider still reports'
+        Assert-True ((@($r.Lines) -join "`n") -match 'gpu fault') -Name 'its event is listed'
+    }
+
     Test-Case 'events run: any other reader error is not swallowed' {
         $reader = { param($f, $m) throw 'The RPC server is unavailable' }
         $msg = Get-EvError { Invoke-WinBridgeEvents -Kind 'crash' -Hours 24 -Max 10 -Name '' -Reader $reader -Now $evNow }

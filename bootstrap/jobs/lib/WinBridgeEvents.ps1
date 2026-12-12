@@ -106,7 +106,7 @@ function Test-WinBridgeEventName {
     return ($hay.IndexOf($Name, [StringComparison]::OrdinalIgnoreCase) -ge 0)
 }
 
-# The reader is called as & $Reader $filter $maxEvents and returns events. Only "no matching events" means zero.
+# The reader is called as & $Reader $filter $maxEvents with one provider per call and returns events. Only "no matching events" or "no such provider" means zero.
 function Invoke-WinBridgeEvents {
     param([string]$Kind, [int]$Hours, [int]$Max, [string]$Name = '', [scriptblock]$Reader, [datetime]$Now = (Get-Date))
     if ($Max -lt 1 -or $Max -gt 200) { throw 'Max must be from 1 to 200' }
@@ -118,11 +118,18 @@ function Invoke-WinBridgeEvents {
     $keptPerRule = @()
     $byTime = { if ($null -eq $_.Event.TimeCreated) { [datetime]::MinValue } else { [datetime]$_.Event.TimeCreated } }
     foreach ($rule in $rules) {
+        # Get-WinEvent fails the whole query if any listed provider is not installed (a GPU vendor's driver, say),
+        # so each provider is asked on its own and a missing one counts as zero.
         $events = @()
-        try {
-            $events = @(& $Reader $rule.Filter $ask)
-        } catch {
-            if ($_.FullyQualifiedErrorId.StartsWith('NoMatchingEventsFound', [StringComparison]::Ordinal)) { $events = @() } else { throw }
+        foreach ($provider in @($rule.Filter.ProviderName)) {
+            $one = $rule.Filter.Clone()
+            $one.ProviderName = $provider
+            try {
+                $events += @(& $Reader $one $ask)
+            } catch {
+                $id = [string]$_.FullyQualifiedErrorId
+                if (-not ($id.StartsWith('NoMatchingEventsFound', [StringComparison]::Ordinal) -or $id.StartsWith('NoMatchingProvidersFound', [StringComparison]::Ordinal))) { throw }
+            }
         }
         $own = [System.Collections.Generic.List[object]]::new()
         foreach ($e in $events) {
