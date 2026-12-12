@@ -584,6 +584,7 @@ try {
         $dir = Join-Path $tempRoot ('jobs-install-' + $Name)
         New-Item -ItemType Directory -Path (Join-Path $dir 'packages') -Force | Out-Null
         Copy-Item -LiteralPath $jobsInstaller -Destination $dir
+        Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $jobsInstaller) 'lib') -Destination $dir -Recurse
         Set-Content -LiteralPath (Join-Path $dir 'runner.ps1') -Value $RunnerText -Encoding ASCII
         $root = Join-Path $dir 'root'
         $message = ''
@@ -616,6 +617,143 @@ try {
         $expected = (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash
         $r = Invoke-JobsInstallerWithRunner -Name 'good' -RunnerText $text -ExpectedSha256 $expected
         Assert-True ($r.Message -notmatch 'hash mismatch|parameter cannot be found|Cannot validate') -Name 'a matching hash gets past the check' -Detail $r.Message
+    }
+
+    # Merge-WinBridgePackages and the command-line builder are pure: they run on any OS with fixed Windows-style roots.
+    . (Join-Path $bootstrapRoot 'jobs\lib\JobsManifest.ps1')
+    . (Join-Path $bootstrapRoot 'jobs\lib\WinBridgeLauncher.ps1')
+    $mergeRoot = 'C:\ProgramData\WinBridgeJobs'
+    $mergeTrusted = @('C:\Windows', 'C:\Program Files', $mergeRoot)
+    $shaA = 'A' * 64
+
+    # Each entry of Packages is @{ Json = '<manifest.json text>'; Scripts = @('a.ps1') }; returns the merged manifest.
+    function Invoke-TestMerge {
+        param([object[]]$Packages)
+        $base = Join-Path $tempRoot ('merge-' + [guid]::NewGuid().ToString('N'))
+        $n = 0
+        foreach ($p in $Packages) {
+            $n++
+            $dir = Join-Path $base ('pkg' + $n)
+            New-Item -ItemType Directory -Path (Join-Path $dir 'scripts') -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $dir 'manifest.json') -Value $p.Json -Encoding ASCII
+            $scriptNames = if ($p.ContainsKey('Scripts')) { @($p.Scripts) } else { @() }
+            foreach ($s in $scriptNames) { if ($s) { Set-Content -LiteralPath (Join-Path $dir "scripts\$s") -Value ('# ' + $s) -Encoding ASCII } }
+        }
+        $dirs = [IO.DirectoryInfo[]]@(Get-ChildItem -LiteralPath $base -Directory | Sort-Object Name)
+        return (Merge-WinBridgePackages -PackageDirs $dirs -Root $mergeRoot -TrustedRoots $mergeTrusted)
+    }
+    function Get-TestMergeError {
+        param([object[]]$Packages)
+        try { Invoke-TestMerge -Packages $Packages | Out-Null } catch { return $_.Exception.Message }
+        return ''
+    }
+    function New-ProjectsJson {
+        param([string]$Name = 'demo', [string]$Body)
+        return '{"jobs":{},"projects":{"' + $Name + '":' + $Body + '}}'
+    }
+    $okStep = '{"exe":"C:\\Windows\\System32\\cmd.exe","args":["/c","exit"]}'
+
+    Test-Case 'merge: a valid project keeps args as lists after JSON, and sha256 is of the package file' {
+        $json = '{"jobs":{"j":{"script":"j.ps1","timeout_s":9}},"env":{"X":"{root}\\x"},"projects":{' +
+            '"p0":{"path":"C:\\src\\demo","build":{"exe":"C:\\Windows\\System32\\cmd.exe","args":[]}},' +
+            '"p1":{"path":"C:\\src\\demo","timeout_s":30,"test":{"exe":"C:\\Windows\\System32\\cmd.exe","args":["x"]}},' +
+            '"p2":{"path":"C:\\src\\demo\\","build":{"exe":"D:\\tools\\b.exe","sha256":"' + $shaA + '","args":["a","b c"]}}}}'
+        $m = Invoke-TestMerge -Packages @(@{ Json = $json; Scripts = @('j.ps1') })
+        Assert-True ($m.projects.p1.test.args -is [array]) -Name 'args is an array before JSON'
+        $rt = $m | ConvertTo-Json -Depth 6 | ConvertFrom-Json
+        Assert-Equal -Expected 0 -Actual @($rt.projects.p0.build.args).Count -Name 'empty args stay empty'
+        Assert-Equal -Expected 1 -Actual @($rt.projects.p1.test.args).Count -Name 'one arg stays one'
+        Assert-True ($rt.projects.p1.test.args -is [array]) -Name 'one arg is still a list after JSON'
+        Assert-Equal -Expected 2 -Actual @($rt.projects.p2.build.args).Count -Name 'two args stay two'
+        Assert-Equal -Expected 'b c' -Actual $rt.projects.p2.build.args[1] -Name 'an arg with a space is one element'
+        Assert-Equal -Expected 600 -Actual $rt.projects.p0.timeout_s -Name 'default timeout'
+        Assert-Equal -Expected 30 -Actual $rt.projects.p1.timeout_s -Name 'given timeout'
+        Assert-Equal -Expected 'C:\src\demo' -Actual $rt.projects.p2.path -Name 'trailing backslash is dropped'
+        Assert-Equal -Expected 'pkg1' -Actual $rt.projects.p0.package -Name 'package name is recorded'
+        Assert-Equal -Expected 'C:\ProgramData\WinBridgeJobs\x' -Actual $rt.env.X -Name '{root} in env'
+        Assert-Equal -Expected (Get-FileHash -LiteralPath $m.scripts['j.ps1'] -Algorithm SHA256).Hash -Actual $m.jobs.j.sha256 -Name 'job hash comes from the package file'
+    }
+
+    $mergeErrors = @(
+        @{ N = 'names that differ only by case'; Pk = @(@{ Json = (New-ProjectsJson -Name 'Demo' -Body ('{"path":"C:\\s","build":' + $okStep + '}')) }, @{ Json = (New-ProjectsJson -Name 'demo' -Body ('{"path":"C:\\s","build":' + $okStep + '}')) }); Re = 'only by case' }
+        @{ N = 'a project name with a space'; Pk = @(@{ Json = (New-ProjectsJson -Name 'a b' -Body ('{"path":"C:\\s","build":' + $okStep + '}')) }); Re = 'invalid project name' }
+        @{ N = 'the same project in two packages'; Pk = @(@{ Json = (New-ProjectsJson -Body ('{"path":"C:\\s","build":' + $okStep + '}')) }, @{ Json = (New-ProjectsJson -Body ('{"path":"C:\\s","build":' + $okStep + '}')) }); Re = 'defined twice' }
+        @{ N = 'a UNC path'; Pk = @(@{ Json = (New-ProjectsJson -Body ('{"path":"\\\\srv\\share\\x","build":' + $okStep + '}')) }); Re = 'drive letter' }
+        @{ N = 'a path with ..'; Pk = @(@{ Json = (New-ProjectsJson -Body ('{"path":"C:\\src\\..\\Windows","build":' + $okStep + '}')) }); Re = '\.\.' }
+        @{ N = 'a path with a forward slash'; Pk = @(@{ Json = (New-ProjectsJson -Body ('{"path":"C:/src","build":' + $okStep + '}')) }); Re = 'path' }
+        @{ N = 'an exe outside trusted folders without sha256'; Pk = @(@{ Json = (New-ProjectsJson -Body '{"path":"C:\\s","build":{"exe":"D:\\tools\\b.exe","args":[]}}') }); Re = 'sha256' }
+        @{ N = 'an exe with a malformed sha256'; Pk = @(@{ Json = (New-ProjectsJson -Body '{"path":"C:\\s","build":{"exe":"D:\\tools\\b.exe","sha256":"abc","args":[]}}') }); Re = 'sha256' }
+        @{ N = 'a relative exe'; Pk = @(@{ Json = (New-ProjectsJson -Body '{"path":"C:\\s","build":{"exe":"dotnet.exe","args":[]}}') }); Re = 'exe' }
+        @{ N = 'args as a single string'; Pk = @(@{ Json = (New-ProjectsJson -Body '{"path":"C:\\s","build":{"exe":"C:\\Windows\\System32\\cmd.exe","args":"/c exit"}}') }); Re = 'args must be a list' }
+        @{ N = 'an arg with a control character'; Pk = @(@{ Json = (New-ProjectsJson -Body '{"path":"C:\\s","build":{"exe":"C:\\Windows\\System32\\cmd.exe","args":["a\u0001"]}}') }); Re = 'control' }
+        @{ N = 'neither build nor test'; Pk = @(@{ Json = (New-ProjectsJson -Body '{"path":"C:\\s"}') }); Re = 'build or test' }
+        @{ N = 'a timeout of 0'; Pk = @(@{ Json = (New-ProjectsJson -Body ('{"path":"C:\\s","timeout_s":0,"build":' + $okStep + '}')) }); Re = 'timeout_s' }
+        @{ N = 'a timeout of 3601'; Pk = @(@{ Json = (New-ProjectsJson -Body ('{"path":"C:\\s","timeout_s":3601,"build":' + $okStep + '}')) }); Re = 'timeout_s' }
+        @{ N = 'a timeout given as text'; Pk = @(@{ Json = (New-ProjectsJson -Body ('{"path":"C:\\s","timeout_s":"5","build":' + $okStep + '}')) }); Re = 'timeout_s' }
+        @{ N = 'presentmon without sha256'; Pk = @(@{ Json = '{"jobs":{},"tools":{"presentmon":{"path":"D:\\pm\\PresentMon.exe"}}}' }); Re = 'sha256' }
+        @{ N = 'presentmon with a UNC path'; Pk = @(@{ Json = '{"jobs":{},"tools":{"presentmon":{"path":"\\\\srv\\pm.exe","sha256":"' + $shaA + '"}}}' }); Re = 'drive letter' }
+        @{ N = 'an unknown tool'; Pk = @(@{ Json = '{"jobs":{},"tools":{"mimikatz":{"path":"D:\\x.exe","sha256":"' + $shaA + '"}}}' }); Re = 'unknown tool' }
+        @{ N = 'presentmon in two packages'; Pk = @(@{ Json = '{"jobs":{},"tools":{"presentmon":{"path":"D:\\pm.exe","sha256":"' + $shaA + '"}}}' }, @{ Json = '{"jobs":{},"tools":{"presentmon":{"path":"D:\\pm.exe","sha256":"' + $shaA + '"}}}' }); Re = 'defined twice' }
+        @{ N = 'an unknown requires value'; Pk = @(@{ Json = '{"jobs":{"j":{"script":"j.ps1","requires":"gpu"}}}'; Scripts = @('j.ps1') }); Re = 'requires' }
+        @{ N = 'an app outside trusted folders without sha256'; Pk = @(@{ Json = '{"jobs":{},"apps":{"x":{"path":"D:\\apps\\x.exe"}}}' }); Re = 'outside Windows' }
+        @{ N = 'an app with a UNC path'; Pk = @(@{ Json = '{"jobs":{},"apps":{"x":{"path":"\\\\srv\\x.exe"}}}' }); Re = 'drive letter' }
+        @{ N = 'a job whose script is missing'; Pk = @(@{ Json = '{"jobs":{"j":{"script":"nope.ps1"}}}' }); Re = 'not in the package' }
+    )
+    foreach ($c in $mergeErrors) {
+        Test-Case ('merge rejects ' + $c.N) {
+            $msg = Get-TestMergeError -Packages $c.Pk
+            Assert-True ($msg -ne '') -Name 'it throws'
+            Assert-True ($msg -match $c.Re) -Name 'the message names the problem' -Detail $msg
+            Assert-True ($msg -notmatch 'C:\\s\b|D:\\|srv') -Name 'the message does not show the path' -Detail $msg
+        }
+    }
+
+    Test-Case 'merge: a job that requires a registry appears only when the registry exists' {
+        $jobP = '{"jobs":{"bt":{"script":"bt.ps1","requires":"projects"},"gb":{"script":"gb.ps1","requires":"tools.presentmon"},"plain":{"script":"plain.ps1"}}}'
+        $none = Invoke-TestMerge -Packages @(@{ Json = $jobP; Scripts = @('bt.ps1', 'gb.ps1', 'plain.ps1') })
+        Assert-Equal -Expected 'plain' -Actual (@($none.jobs.Keys) -join ',') -Name 'gated jobs are left out without registries'
+        $projects = New-ProjectsJson -Body ('{"path":"C:\\s","build":' + $okStep + '}')
+        $withP = Invoke-TestMerge -Packages @(@{ Json = $jobP; Scripts = @('bt.ps1', 'gb.ps1', 'plain.ps1') }, @{ Json = $projects })
+        Assert-Equal -Expected 'bt,plain' -Actual ((@($withP.jobs.Keys) | Sort-Object) -join ',') -Name 'projects in another package opens build-test only'
+        $tools = '{"jobs":{},"tools":{"presentmon":{"path":"D:\\pm\\PresentMon.exe","sha256":"' + $shaA + '"}}}'
+        $withT = Invoke-TestMerge -Packages @(@{ Json = $jobP; Scripts = @('bt.ps1', 'gb.ps1', 'plain.ps1') }, @{ Json = $tools })
+        Assert-Equal -Expected 'gb,plain' -Actual ((@($withT.jobs.Keys) | Sort-Object) -join ',') -Name 'presentmon opens gpu-bench only'
+        Assert-Equal -Expected 'D:\pm\PresentMon.exe' -Actual $withT.tools.presentmon.path -Name 'tool path is kept'
+    }
+
+    Test-Case 'merge: apps still validate and merge as before' {
+        $json = '{"jobs":{},"apps":{"calc":{"path":"C:\\Windows\\System32\\calc.exe","args":"^[a-z]+$"},"tool":{"path":"D:\\apps\\t.exe","sha256":"' + $shaA + '","run_as":"admin"}}}'
+        $m = Invoke-TestMerge -Packages @(@{ Json = $json })
+        Assert-Equal -Expected 'user' -Actual $m.apps.calc.run_as -Name 'default run_as'
+        Assert-Equal -Expected 'admin' -Actual $m.apps.tool.run_as -Name 'given run_as'
+        Assert-Equal -Expected 0 -Actual $m.projects.Count -Name 'no projects without the key'
+        $bad = Get-TestMergeError -Packages @(@{ Json = '{"jobs":{},"apps":{"x":{"path":"C:\\Windows\\x.exe","args":".*"}}}' })
+        Assert-True ($bad -match 'args regex') -Name 'the args regex rule is kept' -Detail $bad
+    }
+
+    $cmdLineCases = @(
+        @{ Args = @('simple'); Want = '"C:\a b\x.exe" simple' }
+        @{ Args = @('a b'); Want = '"C:\a b\x.exe" "a b"' }
+        @{ Args = @('x"y'); Want = '"C:\a b\x.exe" "x\"y"' }
+        @{ Args = @('c:\my dir\'); Want = '"C:\a b\x.exe" "c:\my dir\\"' }
+        @{ Args = @('c:\dir\'); Want = '"C:\a b\x.exe" c:\dir\' }
+        @{ Args = @('a\"b c'); Want = '"C:\a b\x.exe" "a\\\"b c"' }
+        @{ Args = @(''); Want = '"C:\a b\x.exe" ""' }
+        @{ Args = @(); Want = '"C:\a b\x.exe"' }
+        @{ Args = @(('t' + [char]9 + 'x'), 'y'); Want = '"C:\a b\x.exe" "t' + [char]9 + 'x" y' }
+    )
+    foreach ($c in $cmdLineCases) {
+        Test-Case ('command line for [' + ($c.Args -join '|') + ']') {
+            Assert-Equal -Expected $c.Want -Actual (ConvertTo-WinBridgeCommandLine -Exe 'C:\a b\x.exe' -Arguments $c.Args) -Name 'command line'
+        }
+    }
+
+    Test-Case 'the launcher library defines nothing Windows-only until Initialize-WinBridgeLauncher runs' {
+        Assert-True ($null -ne (Get-Command Initialize-WinBridgeLauncher -ErrorAction SilentlyContinue)) -Name 'initializer exists'
+        Assert-True ($null -ne (Get-Command Get-WinBridgeShellPid -ErrorAction SilentlyContinue)) -Name 'shell pid function exists'
+        $src = Get-Content -LiteralPath (Join-Path $bootstrapRoot 'jobs\packages\apps\scripts\app-run.ps1') -Raw
+        Assert-True ($src -notmatch 'class ShellLauncher|ShellLauncher\]') -Name 'app-run no longer carries its own launcher'
+        Assert-True ($src -match '\[WinBridgeLauncher\]::Start') -Name 'app-run uses the shared launcher'
     }
 
     Test-Case 'no private key is committed with the bootstrap' {
