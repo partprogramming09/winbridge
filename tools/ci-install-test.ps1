@@ -262,7 +262,7 @@ try {
             }
             Write-Host ($diagOut.Substring(0, [Math]::Min(1800, $diagOut.Length)) -replace [regex]::Escape($key), '[key]')
             Assert-That ($diagOut -match $bundleExeSha) 'Diagnose reports the SHA-256 of the exe in the bundle'
-            Assert-That ($diagOut -match '"last_install"' -and $diagOut -match '"locked": false') 'Diagnose reports the last install and an unlocked session'
+            Assert-That ($diagOut -match '"last_install"' -and $diagOut -match '"locked":\s*false') 'Diagnose reports the last install and an unlocked session'
             Assert-That ($diagOut -notmatch $key) 'Diagnose never returns the auth key'
         }
 
