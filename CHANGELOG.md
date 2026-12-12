@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   frames, average FPS, 1 % low FPS and p99 frame time as JSON. The job exists only when a package declares `tools.presentmon`.
 - `doctor` checks `presentmon` (missing file, hash mismatch, user not in Performance Log Users) and warns with
   `projects_write` when a project folder is inside a `[files]` write folder.
+- Opt-in read-only job `events`: lists app crashes and hangs, video driver resets and a closed list of System events from
+  the Application and System logs (never Security), with the profile folder redacted. Each event provider is queried
+  alone, so a GPU vendor's driver missing on the PC counts as zero instead of failing the job. See ADR 0007.
 
 ## [0.2.0] - 2026-12-11
 

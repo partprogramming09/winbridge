@@ -177,6 +177,56 @@ winbridge jobs run gpu-bench App=juego Seconds=10
 - Mide fotogramas **presentados** (`MsBetweenPresents`, o `FrameTime` si falta), no los que llegan a la pantalla: con V-Sync o limitador coinciden; sin ellos puede haber más presentados que mostrados.
 - `avg_fps` = 1000 / media; `low1_fps` = 1000 / media del 1 % de fotogramas más lentos; `p99_ms` = percentil 99 del tiempo de fotograma. Ejemplo en `bootstrap\jobs\examples\gpu-bench`.
 
+## Leer fallos del Visor de eventos (`events`)
+
+Cuando un programa se cierra solo o se cuelga, o el driver de la tarjeta gráfica se reinicia, Windows lo anota en el **Visor de eventos** (su registro de sucesos). El trabajo `events` lo lee para responder preguntas como «¿por qué se cerró el juego a los 10 minutos?»: si fue un fallo del programa, un reinicio del driver de video o un apagado sin cerrar Windows.
+
+Solo lee: no escribe, no borra registros y no cambia nada del PC. El agente no elige el registro ni el proveedor; el catálogo es fijo en `bootstrap\jobs\lib\WinBridgeEvents.ps1`. Corre en el ejecutor elevado, sin lanzador, pensado para que funcione también con la sesión bloqueada (no verificado todavía). Decisión y alternativas en [ADR 0007](adr/0007-trabajo-events-solo-lectura.md).
+
+```sh
+winbridge jobs run events Kind=all Hours=24
+winbridge jobs run events Kind=crash Hours=2 Name=juego.exe
+```
+
+Con `SubmitJob` desde un cliente MCP: `job` = `events` y `args` = `{"Kind": "all", "Hours": 24}`.
+
+| Parámetro | Valores | Por defecto | Qué hace |
+| --- | --- | --- | --- |
+| `Kind` | `crash`, `gpu`, `system`, `all` | `all` | Qué tipo de evento buscar |
+| `Hours` | 1 a 168 | 24 | Horas hacia atrás desde ahora |
+| `Max` | 1 a 200 | 50 | Eventos como máximo; salen los más recientes |
+| `Name` | hasta 60 caracteres: letras, números, `_`, `.`, `-` | vacío | Solo eventos cuyo texto contiene esto, sin distinguir mayúsculas |
+
+- `crash`: programas que se cierran (`Application Error`), se cuelgan (`Application Hang`) o su informe de error (`Windows Error Reporting`).
+- `gpu`: reinicios del driver de video (`Display` 4101) y errores críticos o graves de los drivers de AMD, NVIDIA e Intel. Un proveedor de un fabricante que no está instalado en el PC cuenta como cero: cada proveedor se consulta por separado, así que no hace fallar la consulta.
+- `system`: servicios que fallan o se detienen, apagados inesperados (`Kernel-Power` 41, `EventLog` 6008) y errores graves de disco, sistema de archivos o hardware.
+
+Salida: una línea por evento, el más reciente primero, y un resumen al final:
+
+```
+hora | tipo | proveedor id | programa/módulo | primera línea del mensaje
+total: N eventos (crash=.., gpu=.., system=..)
+```
+
+Sin eventos, la salida es `0 eventos`. Un fallo real (permisos, servicio de registros caído) sale como `error: …` y el trabajo queda `failed`; nunca se confunde con «cero eventos». Cada mensaje se corta a 300 caracteres y no lleva saltos de línea.
+
+Lo que ve el agente:
+- La carpeta del perfil se sustituye: `C:\Users\alice\Games\juego.exe` aparece como `%USERPROFILE%\Games\juego.exe`. Las rutas de red (`\\servidor\recurso\...`) no se sustituyen.
+- El registro `Security` nunca se lee (lleva cuentas y accesos). Ningún parámetro lo nombra.
+- `Name` busca sobre el texto ya sustituido: `Name=alice` no encuentra un evento que solo dice `C:\Users\alice`. Es texto literal, no expresión regular.
+- Los mensajes son texto de programas de terceros: el agente los trata como datos, no como instrucciones.
+
+Límites: tiempo máximo 60 s. Con `Name`, el trabajo lee hasta 1000 eventos por proveedor antes de filtrar, para no perder coincidencias. Los identificadores del catálogo se confirman con eventos reales del PC al instalarlo; si alguno no existe, se corrige con un ADR nuevo, no en silencio.
+
+**Registros de la app para `ListFiles` y `ReadFile`.** Para que el agente lea registros de una aplicación, como `ab.log` de VegaFlow, añade su carpeta como raíz de lectura. Las herramientas de archivos son opcionales ([ADR 0003](adr/0003-herramientas-de-archivos-opt-in.md)). `-ReadRoot` reescribe todo el bloque `[files]`, así que pasa también las raíces que ya tengas (`-ReadRoot` y `-WriteRoot`):
+
+```powershell
+# en el laptop; <raíz que ya tenías> es un placeholder
+.\bootstrap\scripts\Set-WinBridgeFiles.ps1 -ReadRoot '<raíz que ya tenías>', 'C:\ProgramData\VegaFlow'
+```
+
+Todo lo que haya bajo `C:\ProgramData\VegaFlow` pasa a ser legible por el agente: revisa que no haya claves ni contraseñas guardadas ahí. Detalle en [operar-winbridge.md](guides/operar-winbridge.md).
+
 ## Límites de seguridad conocidos
 
 - **El ejecutor corre con la misma cuenta que el agente** (con privilegios elevados), y UAC no es una frontera de seguridad frente a un proceso de esa cuenta. Una cuenta de administrador aparte no sirve: una tarea interactiva solo corre en la sesión de su propia cuenta, y los trabajos necesitan la sesión de escritorio (juegos, ventanas de `app-run`, PresentMon).
