@@ -2,12 +2,26 @@
 # nothing and needs no administrator, so the tests can run it on any OS. Paths are checked as text (not with
 # GetFullPath) so the rules are the same on Windows and on a Mac running the tests.
 
-function Test-WinBridgeTrusted {
-    param([string]$Path, [string[]]$TrustedRoots)
-    foreach ($t in @($TrustedRoots | Where-Object { $_ })) {
+function Test-WinBridgeUnder {
+    param([string]$Path, [string[]]$Roots)
+    foreach ($t in @($Roots | Where-Object { $_ })) {
         if ($Path.StartsWith($t.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { return $true }
     }
     return $false
+}
+
+# Folders under a trusted root that a standard user (or the agent) can write to: a file there proves nothing, so it
+# needs a sha256 like any other. A deny list cannot be complete; it covers the well-known ones.
+$script:WinBridgeWritableUnderTrusted = @('Temp', 'Tasks', 'tracing', 'Debug', 'System32\Tasks', 'System32\spool', 'SysWOW64\Tasks', 'inbox', 'cancel')
+
+function Test-WinBridgeTrusted {
+    param([string]$Path, [string[]]$TrustedRoots)
+    if (-not (Test-WinBridgeUnder -Path $Path -Roots $TrustedRoots)) { return $false }
+    foreach ($t in @($TrustedRoots | Where-Object { $_ })) {
+        $writable = @($script:WinBridgeWritableUnderTrusted | ForEach-Object { $t.TrimEnd('\') + '\' + $_ })
+        if (Test-WinBridgeUnder -Path $Path -Roots $writable) { return $false }
+    }
+    return $true
 }
 
 # Returns the normalized path, or $null when it is not a plain local path with a drive letter.
@@ -15,9 +29,14 @@ function ConvertTo-WinBridgeLocalPath {
     param([string]$Path)
     if ($Path -notmatch '^[A-Za-z]:\\') { return $null }
     if ($Path -match '[\x00-\x1f\x7f/]') { return $null }
+    # Past the drive, a colon opens an alternate data stream and the rest are wildcards or quote/redirect characters
+    # Windows refuses in names; a quote would also break the command line built from the path.
+    if ($Path.Substring(2) -match '[:*?"<>|]') { return $null }
     $segments = $Path.Substring(3).TrimEnd('\').Split('\')
     foreach ($s in $segments) {
         if ($s -eq '..' -or $s -eq '.') { return $null }
+        # Windows drops a trailing dot or space, so "cmd.exe." names cmd.exe while looking like something else.
+        if ($s -match '[. ]\z') { return $null }
     }
     # An empty segment in the middle (a doubled backslash) is not a path anyone should write.
     if ($segments.Count -gt 1 -and @($segments | Where-Object { $_ -eq '' }).Count -gt 0) { return $null }

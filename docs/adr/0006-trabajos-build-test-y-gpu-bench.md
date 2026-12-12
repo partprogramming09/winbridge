@@ -32,8 +32,12 @@ Sin salida ni código de salida, el agente tampoco puede saber si la compilació
 6. `Root\lib` (el lanzador) **no lleva hash propio**: vive bajo la misma ACL de administradores que `manifest.json`, así que
    quien pudiera cambiarlo también podría cambiar el manifiesto y sus hashes. El ejecutor solo verifica el hash del script
    del trabajo.
-7. La validación de rutas es por texto (letra de unidad, sin `/`, `..` ni `.`, sin UNC) para que sea igual en Windows y en
-   las pruebas de la Mac.
+7. La validación de rutas es por texto (letra de unidad, sin `/`, `..` ni `.`, sin UNC, sin `: * ? " < > |` después de
+   la unidad y sin segmentos que acaben en punto o espacio) para que sea igual en Windows y en las pruebas de la Mac.
+8. Dentro de una raíz de confianza, las carpetas donde escribe un usuario normal o el agente (`Temp`, `Tasks`, `tracing`,
+   `Debug`, `System32\Tasks`, `System32\spool`, `inbox`, `cancel`) no cuentan como confianza: un `exe` ahí necesita
+   sha256. Es una lista de exclusión y no puede ser completa.
+9. La salida de un build se guarda hasta 1 MB por flujo; si pasa, se queda con la parte final, que es donde está el error.
 
 ## Alternativas
 
@@ -47,8 +51,13 @@ Sin salida ni código de salida, el agente tampoco puede saber si la compilació
   lo mismo sin pasar por aquí. El proyecto registrado y el `exe` los decide el dueño al instalar.
 - Un `exe` dentro de una carpeta de confianza se ejecuta sin hash; vale lo que valga esa carpeta.
 - El instalador copia `lib\*.ps1` desde la carpeta del paquete, que la cuenta del agente puede escribir. Por eso
-  `-RunnerSha256` sigue siendo la comprobación obligatoria del paquete verificado, y el instalador comprueba que cada script
-  copiado tenga el hash calculado antes de copiarlo.
+  `-RunnerSha256` sigue siendo la comprobación obligatoria del paquete verificado. El instalador lee cada script y cada
+  archivo de `lib` una vez, escribe esos mismos bytes y comprueba la copia contra su hash: cierra la carrera durante la
+  copia, no prueba que `lib` sea el del paquete verificado.
+- Si el `exe` de un paso es `.cmd` o `.bat`, `cmd.exe` vuelve a interpretar `& | ^ %` en los argumentos. Hoy los argumentos
+  los escribe el dueño en el manifiesto y el agente no los toca, así que no hay riesgo; si algún día el agente pasa
+  valores, hay que rechazar esos `exe`.
+- `RunCapture` guarda su resultado en campos estáticos: sirve porque el ejecutor corre un trabajo a la vez.
 - Un hijo suelto (por ejemplo `VBCSCompiler`) se termina con el Job Object y no cuelga el trabajo; la lectura de salida
   espera como máximo 5 s.
 - Sin trabajos, puertos ni reglas de firewall nuevos, y sin reiniciar `sshd`. Se mantiene el resto del ADR 0001.

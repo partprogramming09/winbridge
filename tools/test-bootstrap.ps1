@@ -697,6 +697,16 @@ try {
         @{ N = 'an unknown requires value'; Pk = @(@{ Json = '{"jobs":{"j":{"script":"j.ps1","requires":"gpu"}}}'; Scripts = @('j.ps1') }); Re = 'requires' }
         @{ N = 'an app outside trusted folders without sha256'; Pk = @(@{ Json = '{"jobs":{},"apps":{"x":{"path":"D:\\apps\\x.exe"}}}' }); Re = 'outside Windows' }
         @{ N = 'an app with a UNC path'; Pk = @(@{ Json = '{"jobs":{},"apps":{"x":{"path":"\\\\srv\\x.exe"}}}' }); Re = 'drive letter' }
+        @{ N = 'an exe in the agent-writable inbox without sha256'; Pk = @(@{ Json = (New-ProjectsJson -Body '{"path":"C:\\s","build":{"exe":"C:\\ProgramData\\WinBridgeJobs\\inbox\\b.exe","args":[]}}') }); Re = 'sha256' }
+        @{ N = 'an app in the agent-writable cancel folder without sha256'; Pk = @(@{ Json = '{"jobs":{},"apps":{"x":{"path":"{root}\\cancel\\x.exe"}}}' }); Re = 'outside Windows' }
+        @{ N = 'an exe with an alternate data stream'; Pk = @(@{ Json = (New-ProjectsJson -Body '{"path":"C:\\s","build":{"exe":"C:\\Windows\\System32\\cmd.exe:evil","args":[]}}') }); Re = 'exe' }
+        @{ N = 'a path with a wildcard'; Pk = @(@{ Json = (New-ProjectsJson -Body ('{"path":"C:\\sr*","build":' + $okStep + '}')) }); Re = 'path' }
+        @{ N = 'a path with a question mark'; Pk = @(@{ Json = (New-ProjectsJson -Body ('{"path":"C:\\s?c","build":' + $okStep + '}')) }); Re = 'path' }
+        @{ N = 'a path ending in a dot'; Pk = @(@{ Json = (New-ProjectsJson -Body '{"path":"C:\\s","build":{"exe":"C:\\Windows\\System32\\cmd.exe.","args":[]}}') }); Re = 'exe' }
+        @{ N = 'a path with a quote'; Pk = @(@{ Json = (New-ProjectsJson -Body '{"path":"C:\\s","build":{"exe":"C:\\a\"b\\x.exe","args":[]}}') }); Re = 'exe' }
+        @{ N = 'a path segment of three dots'; Pk = @(@{ Json = (New-ProjectsJson -Body ('{"path":"C:\\s\\...","build":' + $okStep + '}')) }); Re = 'path' }
+        @{ N = 'an exe in Windows\\Temp without sha256'; Pk = @(@{ Json = (New-ProjectsJson -Body '{"path":"C:\\s","build":{"exe":"C:\\Windows\\Temp\\b.exe","args":[]}}') }); Re = 'sha256' }
+        @{ N = 'a path segment ending in a space'; Pk = @(@{ Json = (New-ProjectsJson -Body ('{"path":"C:\\src \\demo","build":' + $okStep + '}')) }); Re = 'path' }
         @{ N = 'a job whose script is missing'; Pk = @(@{ Json = '{"jobs":{"j":{"script":"nope.ps1"}}}' }); Re = 'not in the package' }
     )
     foreach ($c in $mergeErrors) {

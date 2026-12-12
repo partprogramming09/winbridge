@@ -84,7 +84,15 @@ foreach ($j in @($merged.jobs.Values)) {
     if ((Get-FileHash (Join-Path $Root "scripts\$($j.script)") -Algorithm SHA256).Hash -ne $j.sha256) { throw "script $($j.script) changed while it was being installed; nothing more was done." }
 }
 New-Item -ItemType Directory -Force -Path (Join-Path $Root 'lib') | Out-Null
-foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'lib') -Filter '*.ps1' -File)) { Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $Root "lib\$($f.Name)") -Force }
+# Same rule as the scripts: read the bytes once, write those bytes, and check the copy against their hash.
+$sha = [Security.Cryptography.SHA256]::Create()
+foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'lib') -Filter '*.ps1' -File)) {
+    $bytes = [IO.File]::ReadAllBytes($f.FullName)
+    $want = -join ($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString('X2') })
+    $dest = Join-Path $Root "lib\$($f.Name)"
+    [IO.File]::WriteAllBytes($dest, $bytes)
+    if ((Get-FileHash $dest -Algorithm SHA256).Hash -ne $want) { throw "lib\$($f.Name) changed while it was being installed; nothing more was done." }
+}
 $manifestJobs = $merged.jobs
 $manifestJson = [ordered]@{
     installed = (Get-Date -Format o); jobs = $merged.jobs; apps = $merged.apps; projects = $merged.projects; tools = $merged.tools; env = $merged.env

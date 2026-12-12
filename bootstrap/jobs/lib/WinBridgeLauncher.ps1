@@ -118,6 +118,7 @@ public static class WinBridgeLauncher {
         IntPtr hp = IntPtr.Zero, tok = IntPtr.Zero, dup = IntPtr.Zero, env = IntPtr.Zero, job = IntPtr.Zero;
         IntPtr outR = IntPtr.Zero, outW = IntPtr.Zero, errR = IntPtr.Zero, errW = IntPtr.Zero;
         Stdout = ""; Stderr = ""; TimedOut = false;
+        if (timeoutMs <= 0) throw new ArgumentException("timeoutMs must be positive");
         SECURITY_ATTRIBUTES sa = new SECURITY_ATTRIBUTES(); sa.nLength = Marshal.SizeOf(sa); sa.bInheritHandle = true;
         try {
             if (!CreatePipe(out outR, out outW, ref sa, 0)) throw new Exception("pipe");
@@ -142,15 +143,17 @@ public static class WinBridgeLauncher {
                 CloseHandle(outW); outW = IntPtr.Zero; CloseHandle(errW); errW = IntPtr.Zero;
                 if (!AssignProcessToJobObject(job, pi.hProcess)) { TerminateProcessQuietly(pi.hProcess); throw new Exception("assign job " + Marshal.GetLastWin32Error()); }
                 ResumeThread(pi.hThread);
-                Task<string> to = new StreamReader(new FileStream(new SafeFileHandle(outR, true), FileAccess.Read), Encoding.Default).ReadToEndAsync(); outR = IntPtr.Zero;
-                Task<string> te = new StreamReader(new FileStream(new SafeFileHandle(errR, true), FileAccess.Read), Encoding.Default).ReadToEndAsync(); errR = IntPtr.Zero;
-                TimedOut = WaitForSingleObject(pi.hProcess, (uint)timeoutMs) != 0;
-                if (TimedOut) TerminateJobObject(job, 1);
-                uint code; GetExitCodeProcess(pi.hProcess, out code);
+                CappedReader ro = new CappedReader(outR, ConsoleEncoding()); outR = IntPtr.Zero;
+                CappedReader re = new CappedReader(errR, ConsoleEncoding()); errR = IntPtr.Zero;
+                uint w = WaitForSingleObject(pi.hProcess, (uint)timeoutMs);
+                if (w == 0xFFFFFFFF) throw new Exception("wait " + Marshal.GetLastWin32Error());
+                TimedOut = w != 0;
                 // A stray child (a compiler server, say) would keep the pipes open: end the tree, then wait at most 5 s.
+                // Terminating is asynchronous, so wait for the process again before reading its exit code.
                 TerminateJobObject(job, 1);
-                to.Wait(5000); te.Wait(5000);
-                Stdout = to.IsCompleted ? to.Result : "(stdout not closed)"; Stderr = te.IsCompleted ? te.Result : "(stderr not closed)";
+                WaitForSingleObject(pi.hProcess, 5000);
+                uint code; GetExitCodeProcess(pi.hProcess, out code);
+                Stdout = ro.Finish(5000); Stderr = re.Finish(5000);
                 return (int)code;
             } finally {
                 CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
@@ -169,6 +172,45 @@ public static class WinBridgeLauncher {
     }
 
     static void TerminateProcessQuietly(IntPtr process) { TerminateProcess(process, 1); }
+
+    [DllImport("kernel32.dll")] static extern uint GetOEMCP();
+    // Console tools write in the OEM code page (850, 437...), not the ANSI one, so accents read right only with it.
+    static Encoding ConsoleEncoding() {
+        try { return Encoding.GetEncoding((int)GetOEMCP()); } catch { return Encoding.Default; }
+    }
+
+    // Reads a pipe in the background and keeps at most Cap characters: past that it drops the oldest half, because the
+    // end of a build log is where the error is. Finish returns what was read even if the pipe never closed.
+    public const int Cap = 1048576;
+    sealed class CappedReader {
+        readonly StringBuilder buf = new StringBuilder();
+        readonly Task task;
+        bool dropped;
+        public CappedReader(IntPtr handle, Encoding enc) {
+            StreamReader r = new StreamReader(new FileStream(new SafeFileHandle(handle, true), FileAccess.Read), enc);
+            task = Task.Run(() => {
+                char[] chunk = new char[8192]; int n;
+                using (r) {
+                    while ((n = r.Read(chunk, 0, chunk.Length)) > 0) {
+                        lock (buf) {
+                            buf.Append(chunk, 0, n);
+                            if (buf.Length > Cap) { buf.Remove(0, buf.Length - Cap / 2); dropped = true; }
+                        }
+                    }
+                }
+            });
+        }
+        public string Finish(int waitMs) {
+            bool closed;
+            try { closed = task.Wait(waitMs); } catch (AggregateException) { closed = true; }
+            lock (buf) {
+                string s = buf.ToString();
+                if (dropped) s = "(output truncated to its last part)\r\n" + s;
+                if (!closed) s += "\r\n(pipe not closed; output may be incomplete)";
+                return s;
+            }
+        }
+    }
     [DllImport("kernel32.dll")] static extern bool TerminateProcess(IntPtr h, uint code);
 }
 '@
