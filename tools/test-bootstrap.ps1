@@ -988,6 +988,22 @@ try {
         Assert-True ((@($r.Lines) -join "`n") -match 'gpu fault') -Name 'its event is listed'
     }
 
+    Test-Case 'events run: events of several providers in one rule are merged newest first and cut to Max' {
+        $reader = {
+            param($f, $m)
+            switch ($f.ProviderName) {
+                'amdkmdag' { return @((New-FakeEvent -Time $evNow.AddMinutes(-1) -Provider 'amdkmdag' -Id 1 -Message 'amd newest'), (New-FakeEvent -Time $evNow.AddMinutes(-9) -Provider 'amdkmdag' -Id 1 -Message 'amd oldest')) }
+                'nvlddmkm' { return @(New-FakeEvent -Time $evNow.AddMinutes(-5) -Provider 'nvlddmkm' -Id 1 -Message 'nv middle') }
+            }
+            return @()
+        }
+        $r = Invoke-WinBridgeEvents -Kind 'gpu' -Hours 24 -Max 2 -Name '' -Reader $reader -Now $evNow
+        $text = (@($r.Lines) -join "`n")
+        Assert-Equal -Expected 2 -Actual $r.Total -Name 'cut to Max across providers'
+        Assert-True ($text -match '(?s)amd newest.*nv middle') -Name 'newest first across providers' -Detail $text
+        Assert-True ($text -notmatch 'amd oldest') -Name 'the oldest is the one dropped' -Detail $text
+    }
+
     Test-Case 'events run: any other reader error is not swallowed' {
         $reader = { param($f, $m) throw 'The RPC server is unavailable' }
         $msg = Get-EvError { Invoke-WinBridgeEvents -Kind 'crash' -Hours 24 -Max 10 -Name '' -Reader $reader -Now $evNow }
