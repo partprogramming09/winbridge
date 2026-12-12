@@ -766,6 +766,87 @@ try {
         Assert-True ($src -match '\[WinBridgeLauncher\]::Start') -Name 'app-run uses the shared launcher'
     }
 
+    # build-test.ps1 only defines its pure functions when dot-sourced; the body needs Windows.
+    $btScript = Join-Path $bootstrapRoot 'jobs\packages\build-test\scripts\build-test.ps1'
+    . $btScript -Project 'x'
+    $btManifest = '{"projects":{"demo":{"path":"C:\\src\\demo","timeout_s":600,' +
+        '"build":{"exe":"C:\\Go\\go.exe","args":["build","./..."]},"test":{"exe":"C:\\Go\\go.exe","args":["test"]}},' +
+        '"buildonly":{"path":"C:\\src\\b","timeout_s":30,"build":{"exe":"C:\\Go\\go.exe","args":[]}}}}' | ConvertFrom-Json
+    $btSink = { param($t) }
+
+    $btPlanErrors = @(
+        @{ N = 'an unknown project'; P = 'nope'; S = 'all'; Re = 'project not allowed: nope' }
+        @{ N = 'a name that differs only by case'; P = 'Demo'; S = 'all'; Re = 'project not allowed: Demo' }
+        @{ N = 'an intrinsic member name'; P = 'Count'; S = 'all'; Re = 'project not allowed' }
+        @{ N = 'a test step the project lacks'; P = 'buildonly'; S = 'test'; Re = 'project buildonly has no test step' }
+    )
+    foreach ($c in $btPlanErrors) {
+        Test-Case ('build-test plan rejects ' + $c.N) {
+            $msg = ''
+            try { Get-WinBridgeBuildPlan -Manifest $btManifest -Project $c.P -Step $c.S | Out-Null } catch { $msg = $_.Exception.Message }
+            Assert-True ($msg -match $c.Re) -Name 'the message names the problem' -Detail $msg
+        }
+    }
+
+    Test-Case 'build-test plan: all means build then test, the ones that exist' {
+        $p = @(Get-WinBridgeBuildPlan -Manifest $btManifest -Project 'demo' -Step 'all')
+        Assert-Equal -Expected 'build,test' -Actual (($p | ForEach-Object { $_.name }) -join ',') -Name 'order'
+        Assert-Equal -Expected 'C:\src\demo' -Actual $p[0].dir -Name 'dir'
+        Assert-Equal -Expected 600 -Actual $p[0].timeout_s -Name 'timeout'
+        Assert-Equal -Expected 'build|./...' -Actual ($p[0].args -join '|') -Name 'args'
+        $b = @(Get-WinBridgeBuildPlan -Manifest $btManifest -Project 'buildonly' -Step 'all')
+        Assert-Equal -Expected 1 -Actual $b.Count -Name 'a project without test runs build only'
+    }
+
+    Test-Case 'build-test run: a failing build stops the plan and reports its exit code' {
+        $script:btCalls = @()
+        $runner = { param($s) $script:btCalls += $s.name; @{ code = 3; timedout = $false; stdout = 'boom'; stderr = '' } }
+        $plan = Get-WinBridgeBuildPlan -Manifest $btManifest -Project 'demo' -Step 'all'
+        $r = Invoke-WinBridgeBuildPlan -Plan $plan -Runner $runner -Project 'demo' -Step 'all' -Writer $btSink
+        Assert-Equal -Expected 1 -Actual $script:btCalls.Count -Name 'runner calls'
+        Assert-Equal -Expected 3 -Actual $r.exit_code -Name 'exit code of the build'
+    }
+
+    Test-Case 'build-test run: two passing steps give exit code 0 and a header per step' {
+        $script:btCalls = @(); $script:btOut = @()
+        $runner = { param($s) $script:btCalls += $s.name; @{ code = 0; timedout = $false; stdout = ('out ' + $s.name); stderr = '' } }
+        $writer = { param($t) $script:btOut += $t }
+        $plan = Get-WinBridgeBuildPlan -Manifest $btManifest -Project 'demo' -Step 'all'
+        $r = Invoke-WinBridgeBuildPlan -Plan $plan -Runner $runner -Project 'demo' -Step 'all' -Writer $writer
+        Assert-Equal -Expected 'build,test' -Actual ($script:btCalls -join ',') -Name 'steps run in order'
+        Assert-Equal -Expected 0 -Actual $r.exit_code -Name 'exit code'
+        Assert-Equal -Expected '== build ==|out build|== test ==|out test' -Actual ($script:btOut -join '|') -Name 'output'
+        Assert-Equal -Expected '{"project":"demo","step":"all","exit_code":0' -Actual ((($r | ConvertTo-Json -Compress) -split ',"seconds"')[0]) -Name 'result shape'
+    }
+
+    $btTimeouts = @(
+        @{ N = 'a killed process that reports 0'; Code = 0 }
+        @{ N = 'a killed process that reports 1'; Code = 1 }
+    )
+    foreach ($c in $btTimeouts) {
+        Test-Case ('build-test run: a timeout is never success (' + $c.N + ')') {
+            $script:btOut = @()
+            $code = $c.Code
+            $runner = { param($s) @{ code = $code; timedout = $true; stdout = ''; stderr = '' } }
+            $writer = { param($t) $script:btOut += $t }
+            $plan = Get-WinBridgeBuildPlan -Manifest $btManifest -Project 'demo' -Step 'all'
+            $r = Invoke-WinBridgeBuildPlan -Plan $plan -Runner $runner -Project 'demo' -Step 'all' -Writer $writer
+            Assert-True ($r.exit_code -ne 0) -Name 'exit code is not 0'
+            Assert-True (($script:btOut -join '|') -match 'timed out after 600 s') -Name 'the warning is printed'
+        }
+    }
+
+    Test-Case 'build-test package: the job appears only with a projects registry (example)' {
+        $pkg = Get-Content -LiteralPath (Join-Path $bootstrapRoot 'jobs\packages\build-test\manifest.json') -Raw
+        $example = Get-Content -LiteralPath (Join-Path $bootstrapRoot 'jobs\examples\build-test\manifest.json') -Raw
+        $without = Invoke-TestMerge -Packages @(@{ Json = $pkg; Scripts = @('build-test.ps1') })
+        Assert-Equal -Expected 0 -Actual @($without.jobs.Keys).Count -Name 'no job without projects'
+        $with = Invoke-TestMerge -Packages @(@{ Json = $pkg; Scripts = @('build-test.ps1') }, @{ Json = $example })
+        Assert-Equal -Expected 'build-test' -Actual (@($with.jobs.Keys) -join ',') -Name 'job with the example'
+        Assert-Equal -Expected 7260 -Actual $with.jobs['build-test'].timeout_s -Name 'timeout'
+        Assert-Equal -Expected 'C:\src\demo' -Actual $with.projects.demo.path -Name 'example project'
+    }
+
     Test-Case 'no private key is committed with the bootstrap' {
         $forbidden = @(Get-ChildItem -LiteralPath $bootstrapRoot -Recurse -File | Where-Object {
             $_.Name -eq 'authorized_keys' -or

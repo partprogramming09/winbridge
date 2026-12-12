@@ -1,0 +1,12 @@
+{
+  "jobs": {
+    "build-test": {
+      "script": "build-test.ps1",
+      "timeout_s": 7260,
+      "session": 1,
+      "requires": "projects",
+      "description": "Build and/or test a project from the projects registry, unelevated, and return the captured output and exit code",
+      "params": { "Project": "^[A-Za-z0-9_-]{1,40}$", "Step": "^(build|test|all)$" }
+    }
+  }
+}
