@@ -253,6 +253,33 @@ function Stop-WinBridgeStaleServer {
     return $true
 }
 
+# Waits for the supervisor to leave after a stop request, then stops it if its pid file still names a supervisor.
+function Stop-WinBridgeSupervisor {
+    param([int]$WaitSeconds = 20)
+    $pidPath = Get-WinBridgePath 'state\supervisor.pid'
+    $deadline = (Get-Date).AddSeconds($WaitSeconds)
+    while ((Test-Path -LiteralPath $pidPath) -and ((Get-Date) -lt $deadline)) {
+        Start-Sleep -Milliseconds 500
+    }
+    $process = Get-WinBridgeProcessFromPidFile -Path $pidPath
+    if ($null -eq $process) { return $false }
+    # A pid file left by a dead supervisor may name an unrelated process by now.
+    if ([string]$process.CommandLine -notmatch 'supervisor\.ps1') {
+        Remove-Item -LiteralPath $pidPath -Force -ErrorAction SilentlyContinue
+        return $false
+    }
+    try {
+        Stop-Process -Id $process.ProcessId -Force -ErrorAction Stop
+        Wait-Process -Id $process.ProcessId -Timeout 10 -ErrorAction SilentlyContinue
+        Write-WinBridgeWarn ('Stopped supervisor process ' + $process.ProcessId + '.')
+    } catch {
+        Write-WinBridgeWarn ('Could not stop supervisor process: ' + $_.Exception.Message)
+        return $false
+    }
+    Remove-Item -LiteralPath $pidPath -Force -ErrorAction SilentlyContinue
+    return $true
+}
+
 function Quote-WinBridgeArg {
     param([AllowNull()][string]$Value)
     if ($null -eq $Value) { return '""' }
