@@ -73,7 +73,11 @@ if ($MyInvocation.InvocationName -ne '.') {
         if ($alive -and $alive.StartTime.ToUniversalTime().ToString('o') -eq $old.started) { $targetPid = [int]$old.pid }
     }
 
-    $work = Join-Path $env:TEMP ('wb-gpubench-' + [guid]::NewGuid().ToString('N'))
+    # The runner's TEMP is admin-only and the unelevated PresentMon cannot write there: ask the user's own environment for its TEMP.
+    [void][WinBridgeLauncher]::RunCapture($shellPid, (ConvertTo-WinBridgeCommandLine -Exe (Join-Path $env:SystemRoot 'System32\cmd.exe') -Arguments @('/d', '/c', 'echo %TEMP%')), $env:SystemRoot, 10000)
+    $userTemp = ([string][WinBridgeLauncher]::Stdout).Trim()
+    if (-not $userTemp -or -not [IO.Path]::IsPathRooted($userTemp) -or -not (Test-Path -LiteralPath $userTemp -PathType Container)) { throw 'could not find the TEMP folder of the signed-in user' }
+    $work = Join-Path $userTemp ('wb-gpubench-' + [guid]::NewGuid().ToString('N'))
     try {
         if ($targetPid -eq 0) {
             $weStarted = $true
