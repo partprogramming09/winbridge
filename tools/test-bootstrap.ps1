@@ -847,6 +847,111 @@ try {
         Assert-Equal -Expected 'C:\src\demo' -Actual $with.projects.demo.path -Name 'example project'
     }
 
+    # gpu-bench.ps1 only defines its pure functions when dot-sourced; the body needs Windows.
+    . (Join-Path $bootstrapRoot 'jobs\packages\gpu-bench\scripts\gpu-bench.ps1') -App 'x'
+    $pmHeader = 'Application,ProcessID,SwapChainAddress,PresentRuntime,SyncInterval,PresentFlags,AllowsTearing,PresentMode,TimeInMs,MsBetweenSimulationStart,MsBetweenPresents,MsBetweenDisplayChange,MsInPresentAPI,MsRenderPresentLatency,MsUntilDisplayed,CPUStartTimeInMs,MsBetweenAppStart,MsCPUBusy,MsCPUWait,MsGPULatency,MsGPUTime,MsGPUBusy,MsGPUWait,MsAnimationError,AnimationTime,MsFlipDelay,MsAllInputToPhotonLatency,MsClickToPhotonLatency'
+    function New-PmRow {
+        param([string]$Ms)
+        return ('demo.exe,4242,0x155F37562B0,DXGI,0,512,1,Hardware: Independent Flip,15.1087,NA,' + $Ms + ',10.8647,0.1090,3.0361,3.1436,4.7142,10.5035,10.3945,0.1090,2.7080,10.7226,2.5764,8.1462,NA,4.7142,NA,NA,NA')
+    }
+    # 90 frames of 10 ms, 9 of 20 ms, 1 of 100 ms: mean 11.8 ms, p99 is the 99th of 100 sorted values, worst 1 % is one frame.
+    function Join-Inv { param($v) return (@($v | ForEach-Object { $_.ToString([Globalization.CultureInfo]::InvariantCulture) }) -join ',') }
+    $pmMs = @(@('10') * 90) + @(@('20.0000') * 9) + @('100')
+    $pmCsv = ((@($pmHeader) + @($pmMs | ForEach-Object { New-PmRow -Ms $_ })) -join "`r`n") + "`r`n"
+
+    Test-Case 'gpu-bench csv: the PresentMon 2.x sample gives exact frame times and stats' {
+        $t = @(ConvertFrom-WinBridgePresentMonCsv -Text $pmCsv)
+        Assert-Equal -Expected 100 -Actual $t.Count -Name 'frames'
+        $s = Get-WinBridgeFrameStats -FrameTimesMs $t
+        Assert-Equal -Expected 100 -Actual $s.frames -Name 'frames in stats'
+        Assert-Equal -Expected 84.7 -Actual $s.avg_fps -Name 'avg_fps = 1000 / 11.8'
+        Assert-Equal -Expected 10 -Actual $s.low1_fps -Name 'low1_fps = 1000 / 100'
+        Assert-Equal -Expected 20 -Actual $s.p99_ms -Name 'p99_ms'
+    }
+
+    Test-Case 'gpu-bench csv: a 1.x style file with only MsBetweenPresents works, FrameTime is the fallback' {
+        $t = @(ConvertFrom-WinBridgePresentMonCsv -Text "Application,MsBetweenPresents`r`ndemo.exe,16.5`r`ndemo.exe,17.5`r`n")
+        Assert-Equal -Expected '16.5,17.5' -Actual (Join-Inv $t) -Name 'MsBetweenPresents'
+        $f = @(ConvertFrom-WinBridgePresentMonCsv -Text "Application,FrameTime`r`ndemo.exe,8`r`n")
+        Assert-Equal -Expected '8' -Actual (Join-Inv $f) -Name 'FrameTime fallback'
+    }
+
+    Test-Case 'gpu-bench csv: NA, empty and non-positive rows are ignored' {
+        $text = "Application,MsBetweenPresents`r`ndemo.exe,NA`r`ndemo.exe,`r`ndemo.exe,0`r`ndemo.exe,-3`r`ndemo.exe,12.5`r`n"
+        $t = @(ConvertFrom-WinBridgePresentMonCsv -Text $text)
+        Assert-Equal -Expected '12.5' -Actual (Join-Inv $t) -Name 'only the valid row stays'
+    }
+
+    Test-Case 'gpu-bench csv: a header with no frame time column is an error' {
+        $msg = ''
+        try { ConvertFrom-WinBridgePresentMonCsv -Text "Application,ProcessID`r`ndemo.exe,1`r`n" | Out-Null } catch { $msg = $_.Exception.Message }
+        Assert-Equal -Expected 'presentmon output has no frame time column' -Actual $msg -Name 'message'
+    }
+
+    Test-Case 'gpu-bench stats: zero frames is a clear error' {
+        $msg = ''
+        try { Get-WinBridgeFrameStats -FrameTimesMs @() | Out-Null } catch { $msg = $_.Exception.Message }
+        Assert-True ($msg -match '^no frames were captured: the app did not present any frame') -Name 'message' -Detail $msg
+    }
+
+    Test-Case 'gpu-bench stats: a single frame and a 250-frame series' {
+        $one = Get-WinBridgeFrameStats -FrameTimesMs ([double[]]@(8))
+        Assert-Equal -Expected '125|125|8' -Actual ($one.avg_fps, $one.low1_fps, $one.p99_ms -join '|') -Name 'one frame'
+        # 250 frames: p99 index ceil(247.5)-1 = 247 (the 248th value: 40), worst 1 % = ceil(2.5) = 3 frames.
+        $series = [double[]]@(@(10.0) * 245 + @(20.0, 30.0, 40.0, 50.0, 60.0))
+        $s = Get-WinBridgeFrameStats -FrameTimesMs $series
+        Assert-Equal -Expected 40 -Actual $s.p99_ms -Name 'p99 of 250 (the 248th value)'
+        Assert-Equal -Expected 20 -Actual $s.low1_fps -Name 'low1 of 250: 1000 / mean(40,50,60)'
+    }
+
+    Test-Case 'gpu-bench package: the job appears only with tools.presentmon (example)' {
+        $pkg = Get-Content -LiteralPath (Join-Path $bootstrapRoot 'jobs\packages\gpu-bench\manifest.json') -Raw
+        $example = Get-Content -LiteralPath (Join-Path $bootstrapRoot 'jobs\examples\gpu-bench\manifest.json') -Raw
+        $without = Invoke-TestMerge -Packages @(@{ Json = $pkg; Scripts = @('gpu-bench.ps1') })
+        Assert-Equal -Expected 0 -Actual @($without.jobs.Keys).Count -Name 'no job without the tool'
+        $with = Invoke-TestMerge -Packages @(@{ Json = $pkg; Scripts = @('gpu-bench.ps1') }, @{ Json = $example })
+        Assert-Equal -Expected 'gpu-bench' -Actual (@($with.jobs.Keys) -join ',') -Name 'job with the example'
+        Assert-Equal -Expected 240 -Actual $with.jobs['gpu-bench'].timeout_s -Name 'timeout'
+        Assert-Equal -Expected 'C:\Tools\PresentMon\PresentMon.exe' -Actual $with.tools.presentmon.path -Name 'example tool'
+    }
+
+    $pmFile = Join-Path $tempRoot 'PresentMon-fake.exe'
+    Set-Content -LiteralPath $pmFile -Value 'x' -Encoding ASCII
+    $pmGood = [pscustomobject]@{ path = $pmFile; sha256 = ('B' * 64) }
+    $pmCases = @(
+        @{ N = 'no tool means no check'; Tool = $null; G = $true; H = ('B' * 64); Status = $null; Re = '' }
+        @{ N = 'a missing file fails'; Tool = [pscustomobject]@{ path = (Join-Path $tempRoot 'gone.exe'); sha256 = ('B' * 64) }; G = $true; H = ('B' * 64); Status = 'FAIL'; Re = 'presentmon is missing' }
+        @{ N = 'a different hash fails'; Tool = $pmGood; G = $true; H = ('C' * 64); Status = 'FAIL'; Re = 'presentmon hash does not match the jobs manifest' }
+        @{ N = 'no Performance Log Users membership warns'; Tool = $pmGood; G = $false; H = ('B' * 64); Status = 'WARN'; Re = 'Performance Log Users' }
+        @{ N = 'everything fine is OK, hash compared without regard to case'; Tool = $pmGood; G = $true; H = ('b' * 64); Status = 'OK'; Re = '' }
+    )
+    foreach ($c in $pmCases) {
+        Test-Case ('doctor presentmon check: ' + $c.N) {
+            $r = New-WinBridgePresentMonCheck -Tool $c.Tool -InPerfLogUsers $c.G -ActualHash $c.H
+            if ($null -eq $c.Status) { Assert-True ($null -eq $r) -Name 'returns nothing'; return }
+            Assert-Equal -Expected 'presentmon' -Actual $r.name -Name 'name'
+            Assert-Equal -Expected $c.Status -Actual $r.status -Name 'status'
+            Assert-True ($r.detail -match $c.Re) -Name 'detail' -Detail $r.detail
+        }
+    }
+
+    $pwCases = @(
+        @{ N = 'inside'; P = @('C:\data\out\demo'); W = @('C:\data\out'); Hit = $true }
+        @{ N = 'equal, other case and trailing slash'; P = @('c:\DATA\out\'); W = @('C:\data\out'); Hit = $true }
+        @{ N = 'sibling with the same prefix'; P = @('C:\src\demo2'); W = @('C:\src\demo'); Hit = $false }
+        @{ N = 'outside'; P = @('D:\work\demo'); W = @('C:\data\out'); Hit = $false }
+        @{ N = 'no write roots'; P = @('C:\src\demo'); W = @(); Hit = $false }
+    )
+    foreach ($c in $pwCases) {
+        Test-Case ('doctor projects_write check: ' + $c.N) {
+            $r = New-WinBridgeProjectsWriteCheck -ProjectPaths $c.P -WriteRoots $c.W
+            if (-not $c.Hit) { Assert-True ($null -eq $r) -Name 'returns nothing'; return }
+            Assert-Equal -Expected 'projects_write' -Actual $r.name -Name 'name'
+            Assert-Equal -Expected 'WARN' -Actual $r.status -Name 'status'
+            Assert-Equal -Expected ('project folder is inside a [files] write folder: ' + $c.P[0]) -Actual $r.detail -Name 'detail'
+        }
+    }
+
     Test-Case 'no private key is committed with the bootstrap' {
         $forbidden = @(Get-ChildItem -LiteralPath $bootstrapRoot -Recurse -File | Where-Object {
             $_.Name -eq 'authorized_keys' -or

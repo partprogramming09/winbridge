@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Opt-in job `build-test`: builds and tests a project named in the jobs manifest `projects` registry, unelevated, with a fixed
+  command line and a hash-checked executable. The job exists only when a package declares `projects`.
+- Opt-in job `gpu-bench`: measures an app from the `apps` registry with PresentMon for 5 to 120 s, unelevated, and returns
+  frames, average FPS, 1 % low FPS and p99 frame time as JSON. The job exists only when a package declares `tools.presentmon`.
+- `doctor` checks `presentmon` (missing file, hash mismatch, user not in Performance Log Users) and warns with
+  `projects_write` when a project folder is inside a `[files]` write folder.
+
 ## [0.2.0] - 2026-12-11
 
 ### Added
