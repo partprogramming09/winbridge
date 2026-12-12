@@ -72,7 +72,7 @@ function New-WinBridgePresentMonCheck {
         return (New-WinBridgeCheck -Name 'presentmon' -Status 'FAIL' -Detail 'presentmon hash does not match the jobs manifest')
     }
     if (-not $InPerfLogUsers) {
-        return (New-WinBridgeCheck -Name 'presentmon' -Status 'WARN' -Detail 'add the user to Performance Log Users so gpu-bench can trace without elevation')
+        return (New-WinBridgeCheck -Name 'presentmon' -Status 'WARN' -Detail 'add the user to Performance Log Users so gpu-bench can trace without elevation, then sign out and in')
     }
     return (New-WinBridgeCheck -Name 'presentmon' -Status 'OK' -Detail 'present, hash matches, user can trace without elevation')
 }
@@ -83,6 +83,10 @@ function Get-WinBridgeInPerfLogUsers {
         $session = (Get-Process -Id $PID).SessionId
         $shell = Get-Process explorer -ErrorAction Stop | Where-Object { $_.SessionId -eq $session } | Select-Object -First 1
         $owner = (Invoke-CimMethod -InputObject (Get-CimInstance Win32_Process -Filter ('ProcessId=' + $shell.Id)) -MethodName GetOwnerSid).Sid
+        # A group added to the user reaches its tokens only after signing out and in: when the doctor runs as that same
+        # user, its own token tells what gpu-bench will get; the member list would say yes too early.
+        $me = [Security.Principal.WindowsIdentity]::GetCurrent()
+        if ($me.User.Value -eq $owner) { return [bool]($me.Groups | Where-Object { $_.Value -eq 'S-1-5-32-559' }) }
         $members = @(Get-LocalGroupMember -SID 'S-1-5-32-559' -ErrorAction Stop)
         return [bool]($members | Where-Object { $_.SID.Value -eq $owner })
     } catch {

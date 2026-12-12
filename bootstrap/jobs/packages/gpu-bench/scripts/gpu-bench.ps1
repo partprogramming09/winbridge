@@ -47,6 +47,17 @@ function Get-WinBridgeFrameStats {
     }
 }
 
+# The user's TEMP comes from an environment the user controls: only a plain local folder, so the elevated runner never
+# reaches a share (it would send the machine's credentials) and cmd.exe, which receives it, sees no metacharacters.
+function Test-WinBridgeUserTemp {
+    param([AllowEmptyString()][string]$Path)
+    if ($Path -notmatch '^[A-Za-z]:\\') { return $false }
+    if ($Path -match '[\x00-\x1f\x7f/"*?<>|&^%!]') { return $false }
+    if ($Path.Substring(2) -match ':') { return $false }
+    foreach ($segment in $Path.Substring(3).Split('\')) { if ($segment -eq '..' -or $segment -eq '.') { return $false } }
+    return $true
+}
+
 if ($MyInvocation.InvocationName -ne '.') {
     if ($App -cnotmatch '^[A-Za-z0-9_-]{1,40}$') { throw 'invalid app name' }
     $root = Split-Path -Parent $PSScriptRoot
@@ -68,15 +79,21 @@ if ($MyInvocation.InvocationName -ne '.') {
     $targetPid = 0
     $weStarted = $false
     if (Test-Path -LiteralPath $record) {
-        $old = Get-Content $record -Raw | ConvertFrom-Json
-        $alive = Get-Process -Id $old.pid -ErrorAction SilentlyContinue
-        if ($alive -and $alive.StartTime.ToUniversalTime().ToString('o') -eq $old.started) { $targetPid = [int]$old.pid }
+        # A broken or half-written record reads as absent: the job starts the app instead of failing until it is deleted.
+        try {
+            $old = Get-Content $record -Raw | ConvertFrom-Json
+            $alive = Get-Process -Id ([int]$old.pid) -ErrorAction SilentlyContinue
+            if ($alive -and $alive.StartTime.ToUniversalTime().ToString('o') -eq $old.started) { $targetPid = [int]$old.pid }
+        } catch { $targetPid = 0 }
     }
 
     # The runner's TEMP is admin-only and the unelevated PresentMon cannot write there: ask the user's own environment for its TEMP.
-    [void][WinBridgeLauncher]::RunCapture($shellPid, (ConvertTo-WinBridgeCommandLine -Exe (Join-Path $env:SystemRoot 'System32\cmd.exe') -Arguments @('/d', '/c', 'echo %TEMP%')), $env:SystemRoot, 10000)
+    $cmdExe = Join-Path $env:SystemRoot 'System32\cmd.exe'
+    [void][WinBridgeLauncher]::RunCapture($shellPid, (ConvertTo-WinBridgeCommandLine -Exe $cmdExe -Arguments @('/d', '/c', 'echo %TEMP%')), $env:SystemRoot, 10000)
     $userTemp = ([string][WinBridgeLauncher]::Stdout).Trim()
-    if (-not $userTemp -or -not [IO.Path]::IsPathRooted($userTemp) -or -not (Test-Path -LiteralPath $userTemp -PathType Container)) { throw 'could not find the TEMP folder of the signed-in user' }
+    if (-not (Test-WinBridgeUserTemp -Path $userTemp)) { throw 'the TEMP folder of the signed-in user is not a plain local path' }
+    $tempItem = Get-Item -LiteralPath $userTemp -Force -ErrorAction SilentlyContinue
+    if (-not $tempItem -or -not $tempItem.PSIsContainer -or ($tempItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'could not find the TEMP folder of the signed-in user' }
     $work = Join-Path $userTemp ('wb-gpubench-' + [guid]::NewGuid().ToString('N'))
     try {
         if ($targetPid -eq 0) {
@@ -87,7 +104,9 @@ if ($MyInvocation.InvocationName -ne '.') {
             $targetPid = [int](([string]$pidLine) -replace '^pid=', '')
             Start-Sleep -Seconds 3
         }
-        New-Item -ItemType Directory -Path $work | Out-Null
+        # The user creates and deletes the folder: the elevated runner only reads the CSV, after checking it is no link.
+        [void][WinBridgeLauncher]::RunCapture($shellPid, (ConvertTo-WinBridgeCommandLine -Exe $cmdExe -Arguments @('/d', '/c', 'mkdir', $work)), $env:SystemRoot, 10000)
+        if (-not (Test-Path -LiteralPath $work -PathType Container)) { throw 'could not create the capture folder in the TEMP of the signed-in user' }
         $csv = Join-Path $work 'capture.csv'
         $cmd = ConvertTo-WinBridgeCommandLine -Exe ([string]$tool.path) -Arguments @(
             '--process_id', [string]$targetPid, '--output_file', $csv, '--timed', [string]$Seconds, '--terminate_after_timed',
@@ -99,11 +118,15 @@ if ($MyInvocation.InvocationName -ne '.') {
             if ($err.Length -gt 500) { $err = $err.Substring(0, 500) }
             throw ('presentmon wrote no data; without elevation the user must be in the "Performance Log Users" group (sign out and in after adding it). ' + $err)
         }
+        foreach ($item in @((Get-Item -LiteralPath $work -Force), (Get-Item -LiteralPath $csv -Force))) {
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'the capture folder was replaced by a link' }
+        }
         $times = @(ConvertFrom-WinBridgePresentMonCsv -Text ([IO.File]::ReadAllText($csv)))
         $stats = Get-WinBridgeFrameStats -FrameTimesMs $times
     } finally {
         if ($weStarted) { try { & (Join-Path $PSScriptRoot 'app-stop.ps1') -App $App | Out-Null } catch { } }
-        if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+        # rd /s does not follow junctions, and with the user's token it can only delete what the user could.
+        try { [void][WinBridgeLauncher]::RunCapture($shellPid, (ConvertTo-WinBridgeCommandLine -Exe $cmdExe -Arguments @('/d', '/c', 'rd', '/s', '/q', $work)), $env:SystemRoot, 30000) } catch { }
     }
     Write-Output ([ordered]@{ app = $App; seconds = $Seconds; frames = $stats.frames; avg_fps = $stats.avg_fps; low1_fps = $stats.low1_fps; p99_ms = $stats.p99_ms } | ConvertTo-Json -Compress)
     exit 0

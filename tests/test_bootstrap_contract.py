@@ -507,5 +507,7 @@ def test_files_setter_validates_roots_and_checks_with_the_agent():
 def test_gpu_bench_writes_its_capture_in_the_users_temp():
     # The runner's TEMP is admin-only; the unelevated PresentMon wrote no CSV there (measured on the host, 2026-12-12).
     script = _read(BOOTSTRAP / "jobs" / "packages" / "gpu-bench" / "scripts" / "gpu-bench.ps1")
-    assert not re.search(r"Join-Path \$env:TEMP", script)
-    assert "echo %TEMP%" in script
+    assert not re.search(r"\$env:(TEMP|TMP)\b", script)
+    # The elevated runner never deletes recursively in a folder the user writes: the user's own rd does it.
+    assert not re.search(r"Remove-Item[^\n]*\$work", script)
+    assert "Test-WinBridgeUserTemp -Path $userTemp" in script

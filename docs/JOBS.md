@@ -170,9 +170,11 @@ winbridge jobs run gpu-bench App=juego Seconds=10
 # {"app":"juego","seconds":10,"frames":1234,"avg_fps":123.4,"low1_fps":98.7,"p99_ms":11.52}
 ```
 
-- `Seconds` va de 5 a 120 (10 por defecto). Si la app ya la abrió `app-run`, se mide esa y no se cierra; si no, el trabajo la abre, espera 3 s de calentamiento y la cierra al terminar.
+- `Seconds` va de 5 a 120 (10 por defecto). Si la app ya la abrió `app-run`, se mide esa y no se cierra, sin calentamiento; si no, el trabajo la abre, espera solo 3 s de calentamiento y la cierra al terminar. Para medir con la app estabilizada (shaders, cargas), ábrela antes con `app-run` y espera lo que necesite.
 - Sin elevación: el usuario del escritorio debe estar en el grupo **Performance Log Users** (cerrar sesión y volver a entrar tras agregarlo). Si no, el error lo dice. `doctor` lo avisa (`presentmon`), y falla si el archivo falta o su hash no coincide.
+- El CSV de PresentMon va a una carpeta nueva dentro del `TEMP` **del usuario** (se pregunta a su entorno) y se borra al terminar: PresentMon corre sin elevación y no escribe en el `TEMP` del ejecutor (medido en el PC, 2026-12-12: sin CSV). La carpeta la crea y la borra el propio usuario (`mkdir` y `rd /s /q` con su token), nunca el ejecutor elevado; ese `TEMP` debe ser una ruta local con letra de unidad (sin UNC, `\\?\`, `..` ni caracteres de `cmd`), y si la carpeta o el CSV pasan a ser un enlace (`ReparsePoint`) el trabajo falla sin leerlos.
 - Error claro si la sesión está bloqueada y si no se capturó ningún fotograma (la app no dibuja en 3D o su ventana no es visible; `winver` no presenta fotogramas).
+- Mide fotogramas **presentados** (`MsBetweenPresents`, o `FrameTime` si falta), no los que llegan a la pantalla: con V-Sync o limitador coinciden; sin ellos puede haber más presentados que mostrados.
 - `avg_fps` = 1000 / media; `low1_fps` = 1000 / media del 1 % de fotogramas más lentos; `p99_ms` = percentil 99 del tiempo de fotograma. Ejemplo en `bootstrap\jobs\examples\gpu-bench`.
 
 ## Límites de seguridad conocidos

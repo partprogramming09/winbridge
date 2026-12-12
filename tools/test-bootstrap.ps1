@@ -894,6 +894,23 @@ try {
         Assert-True ($msg -match '^no frames were captured: the app did not present any frame') -Name 'message' -Detail $msg
     }
 
+    Test-Case 'gpu-bench user TEMP: only a plain local folder is accepted' {
+        $cases = @(
+            @('C:\Users\alice\AppData\Local\Temp', $true),
+            @('D:\Temp\with space', $true),
+            @('\\server\share\tmp', $false),
+            @('\\?\C:\Temp', $false),
+            @('Temp', $false),
+            @('', $false),
+            @('C:\Users\alice\..\..\Windows', $false),
+            @('C:\Temp\a&b', $false),
+            @('C:\Temp\%OTHER%', $false),
+            @('C:\Temp\file.txt:stream', $false),
+            @('C:/Temp', $false)
+        )
+        foreach ($c in $cases) { Assert-Equal -Expected $c[1] -Actual (Test-WinBridgeUserTemp -Path $c[0]) -Name ('[' + $c[0] + ']') }
+    }
+
     Test-Case 'gpu-bench stats: a single frame and a 250-frame series' {
         $one = Get-WinBridgeFrameStats -FrameTimesMs ([double[]]@(8))
         Assert-Equal -Expected '125|125|8' -Actual ($one.avg_fps, $one.low1_fps, $one.p99_ms -join '|') -Name 'one frame'
