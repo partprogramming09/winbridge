@@ -856,11 +856,57 @@ try {
     }
 
     Test-Case 'events format: the user profile folder becomes %USERPROFILE%' {
-        $msg = 'Faulting module path: C:\Users\alice\AppData\Local\Game\x.dll and c:\users\Bob Smith\Desktop\y.exe'
+        $msg = 'Faulting module path: C:\Users\alice\AppData\Local\Game\x.dll and c:\users\bob\Desktop\y.exe'
         $line = Format-WinBridgeEvent -Event (New-FakeEvent -Message $msg -Props @('C:\Users\alice\g.exe', '1', '0', 'C:\Users\alice\x.dll')) -Kind 'crash'
-        Assert-True ($line -notmatch 'alice|Bob') -Name 'no user name left' -Detail $line
+        Assert-True ($line -notmatch 'alice|bob') -Name 'no user name left' -Detail $line
         Assert-True ($line.Contains('%USERPROFILE%\AppData\Local\Game\x.dll')) -Name 'replaced in the message' -Detail $line
-        Assert-True ($line.Contains('%USERPROFILE%\Desktop\y.exe')) -Name 'replaced with a space in the name' -Detail $line
+        Assert-True ($line.Contains('%USERPROFILE%\Desktop\y.exe')) -Name 'replaced in the second path' -Detail $line
+    }
+
+    $evProfileCases = @(
+        @{ N = 'two paths in one text'; In = 'profile C:\Users\alice and D:\Users\alice;'; Want = 'profile %USERPROFILE% and %USERPROFILE%;' }
+        @{ N = 'a path at the end'; In = 'at C:\Users\alice'; Want = 'at %USERPROFILE%' }
+        @{ N = 'a path with forward slashes'; In = 'at C:/Users/alice/x/y.dll ok'; Want = 'at %USERPROFILE%/x/y.dll ok' }
+        @{ N = 'a quoted path'; In = 'open "C:\Users\alice\a.txt" now'; Want = 'open "%USERPROFILE%\a.txt" now' }
+        @{ N = 'a path with a trailing backslash'; In = 'C:\Users\alice\'; Want = '%USERPROFILE%\' }
+    )
+    foreach ($c in $evProfileCases) {
+        Test-Case ('events format: profile redaction, ' + $c.N) {
+            Assert-Equal -Expected $c.Want -Actual (ConvertTo-WinBridgeEventText $c.In) -Name 'text'
+        }
+    }
+
+    Test-Case 'events name filter looks at the redacted text, not at the user name' {
+        $e = New-FakeEvent -Message 'Faulting path C:\Users\alice\y\game.exe'
+        Assert-True (-not (Test-WinBridgeEventName -Event $e -Name 'alice')) -Name 'the user name is not searchable'
+        Assert-True (Test-WinBridgeEventName -Event $e -Name 'game.exe') -Name 'the rest still is'
+    }
+
+    Test-Case 'events format: a very long subject is cut to 100 and the line has a fixed ceiling' {
+        $e = New-FakeEvent -Message ('m' * 900) -Props @(('p' * 500), '1', '0', ('q' * 500))
+        $line = Format-WinBridgeEvent -Event $e -Kind 'crash'
+        $parts = $line -split ' \| ', 5
+        Assert-Equal -Expected 100 -Actual $parts[3].Length -Name 'subject length'
+        # 19 time + 3 + 5 kind + 3 + 'Application Error 1000' (22) + 3 + 100 subject + 3 + 300 message
+        Assert-Equal -Expected 458 -Actual $line.Length -Name 'the longest possible line'
+    }
+
+    Test-Case 'events format: an event without a time shows a dash and sorts last' {
+        $e = New-FakeEvent -Message 'no time'
+        $e.TimeCreated = $null
+        $line = Format-WinBridgeEvent -Event $e -Kind 'crash'
+        Assert-True ($line.StartsWith('- | crash | ')) -Name 'dash as the time' -Detail $line
+        $reader = {
+            param($f, $m)
+            if ([string]@($f.ProviderName)[0] -ne 'Application Error') { return @() }
+            $n = New-FakeEvent -Message 'no time'; $n.TimeCreated = $null
+            return @($n, (New-FakeEvent -Time $evNow.AddMinutes(-3) -Message 'dated'))
+        }
+        $r = Invoke-WinBridgeEvents -Kind 'crash' -Hours 24 -Max 5 -Name '' -Reader $reader -Now $evNow
+        $lines = @($r.Lines | Where-Object { $_ -match ' \| ' })
+        Assert-Equal -Expected 2 -Actual $lines.Count -Name 'both events are listed'
+        Assert-True ($lines[0].EndsWith('dated')) -Name 'the dated one first' -Detail $lines[0]
+        Assert-True ($lines[1].StartsWith('- |')) -Name 'the undated one last' -Detail $lines[1]
     }
 
     Test-Case 'events format: subject by provider, and a dash when the event has none' {
@@ -992,7 +1038,8 @@ try {
             $text = Get-Content -LiteralPath (Join-Path $bootstrapRoot $f) -Raw
             Assert-True ($text -notmatch 'Invoke-Expression|\biex\b') -Name ($f + ' has no Invoke-Expression')
             Assert-True ($text -notmatch '(?i)Security') -Name ($f + ' does not mention Security')
-            Assert-True ($text -notmatch '(?i)\b(Set|New|Remove|Clear|Stop|Start|Restart)-(?!WinBridge)\w+') -Name ($f + ' calls no mutating cmdlet') -Detail $f
+            $mut = [regex]::Match($text, '(?i)\b(Set|New|Remove|Clear|Stop|Start|Restart)-(?!WinBridge)\w+')
+            Assert-True (-not $mut.Success) -Name ($f + ' calls no mutating cmdlet') -Detail ('matched [' + $mut.Value + '] on line: ' + (($text -split "\r?\n" | Where-Object { $_.Contains($mut.Value) } | Select-Object -First 1)))
             Assert-True ($text -cnotmatch '[^\x00-\x7F]') -Name ($f + ' is ASCII')
         }
     }

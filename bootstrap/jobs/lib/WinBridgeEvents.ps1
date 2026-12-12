@@ -47,7 +47,7 @@ function ConvertTo-WinBridgeEventText {
     if ($null -eq $Text) { return '' }
     $t = [regex]::Replace($Text, ('[\x00-\x1f\x7f' + [char]0x85 + [char]0x2028 + [char]0x2029 + ']+'), ' ')
     # The events 1000 and 1001 carry the profile folder, which has the user name in it.
-    $t = [regex]::Replace($t, '(?i)\b[A-Za-z]:\\Users\\[^\\]+\\', '%USERPROFILE%\')
+    $t = [regex]::Replace($t, '(?i)\b[A-Za-z]:[\\/]Users[\\/][^\\/\s"'']*[^\\/\s"''.,;:]([\\/])?', '%USERPROFILE%$1')
     return $t.Trim()
 }
 
@@ -77,6 +77,7 @@ function Get-WinBridgeEventSubject {
     }
     $subject = ConvertTo-WinBridgeEventText $subject
     if (-not $subject) { return '-' }
+    if ($subject.Length -gt 100) { $subject = $subject.Substring(0, 100) }
     return $subject
 }
 
@@ -88,7 +89,7 @@ function Format-WinBridgeEvent {
     }
     $msg = ConvertTo-WinBridgeEventText $first
     if ($msg.Length -gt 300) { $msg = $msg.Substring(0, 300) }
-    $time = ([datetime]$Event.TimeCreated).ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
+    $time = if ($null -eq $Event.TimeCreated) { '-' } else { ([datetime]$Event.TimeCreated).ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture) }
     $provider = ConvertTo-WinBridgeEventText ([string]$Event.ProviderName)
     return ('{0} | {1} | {2} {3} | {4} | {5}' -f $time, $Kind, $provider, [int]$Event.Id, (Get-WinBridgeEventSubject $Event), $msg)
 }
@@ -97,7 +98,7 @@ function Format-WinBridgeEvent {
 function Test-WinBridgeEventName {
     param($Event, [string]$Name)
     if (-not $Name) { return $true }
-    $hay = [string]$Event.Message + ' ' + (Get-WinBridgeEventSubject $Event)
+    $hay = (ConvertTo-WinBridgeEventText ([string]$Event.Message)) + ' ' + (Get-WinBridgeEventSubject $Event)
     return ($hay.IndexOf($Name, [StringComparison]::OrdinalIgnoreCase) -ge 0)
 }
 
@@ -121,7 +122,7 @@ function Invoke-WinBridgeEvents {
             if (Test-WinBridgeEventName -Event $e -Name $Name) { $found.Add([pscustomobject]@{ Kind = $rule.Kind; Event = $e }) }
         }
     }
-    $kept = @($found | Sort-Object { $_.Event.TimeCreated } -Descending | Select-Object -First $Max)
+    $kept = @($found | Sort-Object { if ($null -eq $_.Event.TimeCreated) { [datetime]::MinValue } else { [datetime]$_.Event.TimeCreated } } -Descending | Select-Object -First $Max)
     $counts = [ordered]@{}
     foreach ($k in $script:WinBridgeEventKinds) { $counts[$k] = 0 }
     $lines = @()
