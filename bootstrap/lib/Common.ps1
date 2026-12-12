@@ -418,12 +418,20 @@ function Get-WinBridgeTcpListener {
     return @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
 }
 
+# Returns $true when the Go agent runs: state\agent.txt says go, or no Python venv is left. An install moved to Go keeps
+# its old venv, so the venv alone does not mean Python is the running agent.
+function Test-WinBridgeGoSelected {
+    $go = Get-WinBridgePath 'app\go\winbridge-agent.exe'
+    if (-not (Test-Path -LiteralPath $go)) { return $false }
+    if (-not (Test-Path -LiteralPath (Get-WinBridgePath 'app\venv\Scripts\python.exe'))) { return $true }
+    $agentFlag = Get-WinBridgePath 'state\agent.txt'
+    return ((Test-Path -LiteralPath $agentFlag) -and ((Get-Content -LiteralPath $agentFlag -Raw).Trim() -eq 'go'))
+}
+
 function Get-WinBridgeInstalledVersion {
     $python = Get-WinBridgePath 'app\venv\Scripts\python.exe'
     $go = Get-WinBridgePath 'app\go\winbridge-agent.exe'
-    $agentFlag = Get-WinBridgePath 'state\agent.txt'
-    $goSelected = (Test-Path -LiteralPath $go) -and (Test-Path -LiteralPath $agentFlag) -and ((Get-Content -LiteralPath $agentFlag -Raw).Trim() -eq 'go')
-    if ($goSelected -or -not (Test-Path -LiteralPath $python)) {
+    if ((Test-WinBridgeGoSelected) -or -not (Test-Path -LiteralPath $python)) {
         if (-not (Test-Path -LiteralPath $go)) { return $null }
         try {
             $value = & $go --version 2>$null

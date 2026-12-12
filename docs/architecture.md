@@ -1,10 +1,11 @@
 # Arquitectura de WinBridge
 
 **Lector:** personas
-**Última revisión:** 2026-11-14
+**Última revisión:** 2026-12-11
 
 WinBridge convierte un PC con Windows en un punto de soporte estrecho, accesible solo por Tailscale, para una Mac de
-confianza. La Mac ve el escritorio y lo maneja con pocas herramientas MCP; no hay shell remoto ni acceso a archivos.
+confianza. La Mac ve el escritorio y lo maneja con pocas herramientas MCP; no hay shell remoto, y leer o escribir
+archivos solo existe si se activa `[files]` (ADR 0003).
 
 ## Por qué está hecho así
 
@@ -34,11 +35,12 @@ la herramienta lo dice en vez de devolver un éxito falso. Nada de esto abre un 
 | Pieza | Dónde en el repo | Qué hace |
 | --- | --- | --- |
 | Cliente `winbridge` | `cli/` | Corre en la Mac. Hace pairing, `status`, `doctor`, `logs`, `restart`, `update`, `call` y `jobs`. Guarda la clave en el llavero de la Mac y la envía por SSH por entrada estándar |
-| Agente Go `winbridge-agent` | `agent/` | Servidor MCP en el PC. Usa el SDK oficial de MCP para Go. Contrato en [AGENT-CONTRACT.md](AGENT-CONTRACT.md) |
+| Agente Go `winbridge-agent` | `agent/` | Servidor MCP sin estado (`2026-07-28`, `server/discover`; acepta también `initialize` `2025-03-26` de clientes viejos). Usa el SDK oficial de MCP para Go (`v1.9.1`). Contrato en [AGENT-CONTRACT.md](AGENT-CONTRACT.md) |
 | Servidor Python | `src/winremote/` | Servidor heredado de upstream (`winremote-mcp 0.4.24`). Cumple el mismo perfil estricto |
 | Instalador y scripts | `bootstrap/` | PowerShell. Instala OpenSSH, reglas de firewall, entorno y tarea programada; trae el `doctor` y los scripts de gestión |
 | Ejecutor de trabajos | `bootstrap/jobs/` | Tarea elevada aparte que corre un conjunto cerrado de scripts. Ver [JOBS.md](JOBS.md) |
 | Pasarela MCP | `agent/internal/gateway/` | Llama a herramientas de otros servidores MCP locales, solo los configurados. Ver [GATEWAY.md](GATEWAY.md) |
+| Recetas y recurso de log | `agent/internal/prompts/`, `agent/internal/tools/jobs.go` | Tres prompts MCP (`ui-check`, `remote-build`, `log-debug`) que encadenan herramientas ya expuestas, y el recurso `winbridge://jobs/{id}/log` con la salida de un trabajo. No añaden herramientas ni poderes. Ver [ADR 0005](adr/0005-recetas-y-recursos-de-solo-lectura.md) |
 
 En el PC, una tarea programada al iniciar sesión arranca un supervisor, y el supervisor arranca el servidor. La clave
 vive en el Credential Manager de Windows y el supervisor la pasa al servidor por variable de entorno, nunca por la
@@ -67,9 +69,9 @@ en `tools_count`.
 
 ## Lo que no hace
 
-Sin shell, sin escritura de archivos, sin escritura del registro, sin control de servicios, sin portapapeles remoto
-más allá de lo que usa `Type`, y sin autologon: si la sesión está bloqueada, las herramientas de escritorio fallan con
-un mensaje claro en vez de saltarse el bloqueo.
+Sin shell, sin escritura de archivos fuera de las carpetas de `[files]`, sin escritura del registro, sin control de
+servicios, sin portapapeles remoto más allá de lo que usa `Type`, y sin autologon: si la sesión está bloqueada, las
+herramientas de escritorio fallan con un mensaje claro en vez de saltarse el bloqueo.
 
 ## Para seguir leyendo
 

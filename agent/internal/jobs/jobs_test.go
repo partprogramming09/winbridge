@@ -305,3 +305,87 @@ func TestCancelWritesMarkerOnlyForActiveJobs(t *testing.T) {
 		t.Fatal("an unknown job cannot be cancelled")
 	}
 }
+
+func TestLogTailRejectsHostileIDs(t *testing.T) {
+	s, root := newStore(t)
+	// a file outside out\ that a traversal would reach
+	if err := os.WriteFile(filepath.Join(root, "secret.log"), []byte("outside"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{"../x", "", "a/b", `a\b`, "%2f", "%5c", "%2e%2e", "a\x00b", "CON", "NUL", "AUX", strings.Repeat("a", 41), "ghost-1", "../secret"}
+	for _, id := range ids {
+		if text, _, _, err := s.LogTail(id, 1024); err == nil || text != "" {
+			t.Errorf("LogTail(%q) = %q, %v; want an error", id, text, err)
+		}
+	}
+}
+
+func TestLogTailTruncatesAtRuneBoundary(t *testing.T) {
+	s, root := newStore(t)
+	writeStatus(t, root, "j1", "running")
+	// "ó" is C3 B3; a 4-byte tail of "aaó"+"bb" starts on B3, which is not a rune start
+	log := "xxxx" + "aa" + "ó" + "bb"
+	if err := os.WriteFile(filepath.Join(root, "out", "j1.log"), []byte(log), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		max       int64
+		want      string
+		truncated bool
+	}{
+		{100, log, false},
+		{3, "bb", true}, // cut falls on B3: skipped to the next boundary
+		{4, "óbb", true},
+		{2, "bb", true},
+	}
+	for _, c := range cases {
+		got, size, trunc, err := s.LogTail("j1", c.max)
+		if err != nil || got != c.want || trunc != c.truncated || size != int64(len(log)) {
+			t.Errorf("max=%d: got %q size=%d trunc=%v err=%v; want %q", c.max, got, size, trunc, err, c.want)
+		}
+	}
+}
+
+func TestStatusRejectsReservedDeviceNames(t *testing.T) {
+	s, root := newStore(t)
+	writeStatus(t, root, "CONX", "done")
+	writeStatus(t, root, "COM10", "done")
+	writeStatus(t, root, "j1", "done")
+	cases := []struct {
+		id string
+		ok bool
+	}{
+		{"con", false}, {"NUL", false}, {"Aux", false}, {"com1", false}, {"LPT9", false}, {"prn", false},
+		{"CONX", true}, {"COM10", true}, {"j1", true},
+	}
+	for _, c := range cases {
+		if _, err := s.Status(c.id, 0, 10); (err == nil) != c.ok {
+			t.Errorf("Status(%q) err=%v; want ok=%v", c.id, err, c.ok)
+		}
+	}
+}
+
+func TestLogTailDoesNotFollowSymlinkOutOfOut(t *testing.T) {
+	s, root := newStore(t)
+	outside := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(outside, []byte("outside"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeStatus(t, root, "j1", "done")
+	if err := os.Symlink(outside, filepath.Join(root, "out", "j1.log")); err != nil {
+		t.Skip("symlinks unavailable:", err)
+	}
+	if text, _, _, err := s.LogTail("j1", 1024); text != "" {
+		t.Errorf("LogTail followed a symlink out of out: %q, %v", text, err)
+	}
+}
+
+func TestLogTailRejectsNonPositiveMax(t *testing.T) {
+	s, root := newStore(t)
+	writeStatus(t, root, "j1", "done")
+	for _, max := range []int64{0, -1} {
+		if _, _, _, err := s.LogTail("j1", max); err == nil {
+			t.Errorf("LogTail(max=%d) must fail", max)
+		}
+	}
+}

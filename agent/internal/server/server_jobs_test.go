@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/partprogramming09/winbridge/agent/internal/desktop"
@@ -141,5 +142,148 @@ func TestJobToolsRejectBadInput(t *testing.T) {
 	}
 	if files, _ := filepath.Glob(filepath.Join(root, "inbox", "*")); len(files) != 0 {
 		t.Fatalf("rejected requests left files: %v", files)
+	}
+}
+
+// linkOf returns the resource_link block of a result, or nil.
+func linkOf(res *mcp.CallToolResult) *mcp.ResourceLink {
+	for _, c := range res.Content {
+		if l, ok := c.(*mcp.ResourceLink); ok {
+			return l
+		}
+	}
+	return nil
+}
+
+func writeJobFiles(t *testing.T, root, id, state, log string) {
+	t.Helper()
+	status := fmt.Sprintf(`{"id":%q,"job":"state","state":%q}`, id, state)
+	for name, body := range map[string]string{id + ".status.json": status, id + ".log": log} {
+		if err := os.WriteFile(filepath.Join(root, "out", name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestJobStatusLinksLog(t *testing.T) {
+	srv, root := startWithJobs(t, &desktop.Fake{})
+	s, err := session(t, srv, testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	writeJobFiles(t, root, "j1", "done", "hello")
+	res, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: "JobStatus", Arguments: map[string]any{"id": "j1"}})
+	if err != nil || res.IsError {
+		t.Fatalf("JobStatus: %v %+v", err, res)
+	}
+	if tc, ok := res.Content[0].(*mcp.TextContent); !ok || !strings.Contains(tc.Text, `"log":"hello"`) {
+		t.Fatalf("first block must stay the JSON text: %+v", res.Content[0])
+	}
+	l := linkOf(res)
+	if len(res.Content) != 2 || l == nil || l.URI != "winbridge://jobs/j1/log" || l.MIMEType != "text/plain" {
+		t.Fatalf("want text then a log link, got %+v", res.Content)
+	}
+	if _, isErr := callTool(t, s, "JobStatus", map[string]any{"id": "ghost"}); !isErr {
+		t.Fatal("an error result must not carry a link")
+	}
+}
+
+func TestWaitJobLinksLog(t *testing.T) {
+	srv, root := startWithJobs(t, &desktop.Fake{})
+	s, err := session(t, srv, testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, state := range []string{"done", "running"} {
+		id := "w-" + state
+		writeJobFiles(t, root, id, state, "x")
+		res, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: "WaitJob", Arguments: map[string]any{"id": id, "timeout_s": 1}})
+		if err != nil || res.IsError {
+			t.Fatalf("WaitJob %s: %v %+v", state, err, res)
+		}
+		if l := linkOf(res); l == nil || l.URI != "winbridge://jobs/"+id+"/log" {
+			t.Errorf("WaitJob %s: missing log link in %+v", state, res.Content)
+		}
+	}
+}
+
+func TestJobLogResource(t *testing.T) {
+	srv, root := startWithJobs(t, &desktop.Fake{})
+	s, err := session(t, srv, testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	read := func(uri string) (string, error) {
+		res, err := s.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
+		if err != nil {
+			return "", err
+		}
+		if res.Contents[0].MIMEType != "text/plain" {
+			t.Errorf("%s: mime %q", uri, res.Contents[0].MIMEType)
+		}
+		return res.Contents[0].Text, nil
+	}
+	writeJobFiles(t, root, "j1", "done", "hello")
+	if got, err := read("winbridge://jobs/j1/log"); err != nil || got != "hello" {
+		t.Fatalf("read = %q, %v", got, err)
+	}
+	// a queued job has only its request in inbox: no log yet, no error
+	if err := os.WriteFile(filepath.Join(root, "inbox", "q1.json"), []byte(`{"job":"state"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := read("winbridge://jobs/q1/log"); err != nil || got != "" {
+		t.Fatalf("queued job: read = %q, %v; want empty text", got, err)
+	}
+	bad := []string{
+		"winbridge://jobs/../x/log", "winbridge://jobs//log", "winbridge://jobs/a/b/log", `winbridge://jobs/a\b/log`,
+		"winbridge://jobs/%2f/log", "winbridge://jobs/%5c/log", "winbridge://jobs/%2e%2e/log", "winbridge://jobs/a%00b/log",
+		"winbridge://jobs/CON/log", "winbridge://jobs/NUL/log", "winbridge://jobs/AUX/log",
+		"winbridge://jobs/" + strings.Repeat("a", 41) + "/log", "winbridge://jobs/ghost/log",
+		"other://jobs/j1/log", "winbridge://jobs/j1/log/extra", "winbridge://jobs/j1",
+	}
+	for _, uri := range bad {
+		if got, err := read(uri); err == nil {
+			t.Errorf("%q must fail, got %q", uri, got)
+		}
+	}
+
+	// odd total size over 256 KiB of 2-byte characters: the cut lands on a continuation byte
+	writeJobFiles(t, root, "big", "done", "b"+strings.Repeat("\u00f3", 150<<10))
+	got, err := read("winbridge://jobs/big/log")
+	if err != nil || !strings.HasPrefix(got, "[truncated: showing last ") {
+		t.Fatalf("want truncation header, got %.60q %v", got, err)
+	}
+	body := got[strings.Index(got, "\n")+1:]
+	if !utf8.ValidString(body) || len(body) > 256<<10 {
+		t.Errorf("tail must be valid UTF-8 and within the cap, len=%d", len(body))
+	}
+}
+
+func TestJobLogTemplateOnlyWithJobs(t *testing.T) {
+	list := func(srv *httptest.Server) int {
+		s, err := session(t, srv, testKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		n := 0
+		for _, err := range s.ResourceTemplates(context.Background(), nil) {
+			if err != nil {
+				t.Fatal(err)
+			}
+			n++
+		}
+		return n
+	}
+	if n := list(start(t, &desktop.Fake{})); n != 0 {
+		t.Errorf("no jobs: want 0 templates, got %d", n)
+	}
+	srv, _ := startWithJobs(t, &desktop.Fake{})
+	if n := list(srv); n != 1 {
+		t.Errorf("with jobs: want 1 template, got %d", n)
 	}
 }

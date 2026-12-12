@@ -6,13 +6,13 @@ import (
 	"net"
 	"net/http"
 	"sort"
-	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/partprogramming09/winbridge/agent/internal/desktop"
 	"github.com/partprogramming09/winbridge/agent/internal/httpx"
 	"github.com/partprogramming09/winbridge/agent/internal/procs"
 	"github.com/partprogramming09/winbridge/agent/internal/profile"
+	"github.com/partprogramming09/winbridge/agent/internal/prompts"
 	"github.com/partprogramming09/winbridge/agent/internal/tools"
 )
 
@@ -28,6 +28,7 @@ type Options struct {
 	Gateway   tools.GatewayRunner               // nil leaves the gateway tools out
 	Jobs      tools.JobsRunner                  // nil leaves the job tools out
 	Files     tools.FilesRunner                 // nil leaves the file tools out
+	FileRoots []string                          // readable folders shown in prompts
 	Procs     procs.Lister                      // nil leaves the Processes tool out
 	Diag      func(logLines int) map[string]any // nil leaves the Diagnose tool out
 	Strict    bool
@@ -36,11 +37,15 @@ type Options struct {
 // maxRequestBytes bounds a request body: the largest legitimate one is a Type call of 100000 characters.
 const maxRequestBytes = 4 << 20
 
-// instructions is what the MCP initialize answer tells the client.
-const instructions = "WinBridge MCP Server. Provides a reviewed, nine-tool Windows desktop support profile over " +
-	"Tailscale: Snapshot, Click, Type, Move, Scroll, Shortcut, FocusWindow, Wait and GetSystemInfo, plus the " +
-	"read-only Diagnose tool. Input tools fail with an error while the Windows session is locked; Snapshot then " +
-	"shows the lock screen and says so. Call Diagnose to check the agent instead of reading screenshots."
+// instructions is what server/discover and initialize tell the client.
+const instructions = "WinBridge MCP Server. Controls a Windows desktop over Tailscale with a reviewed nine-tool " +
+	"profile (Snapshot, Click, Type, Move, Scroll, Shortcut, FocusWindow, Wait, GetSystemInfo) plus optional " +
+	"built-in tools: Diagnose (agent health and logs), Jobs (ListJobs, SubmitJob, JobStatus, WaitJob, CancelJob), " +
+	"Files (read/write inside configured roots), Processes (running process list), and Gateway (ListServers, " +
+	"ServerTools, CallServerTool for allow-listed child MCP servers). Input tools fail while the Windows session " +
+	"is locked; Snapshot shows the lock screen and says so. Jobs, Files, Processes and Diagnose work while locked. " +
+	"Use Diagnose instead of screenshots to check agent health. " +
+	"Prompts (ui-check, remote-build, log-debug) provide ready-to-use workflows built from the current host state."
 
 // New returns the HTTP handler of the agent.
 func New(o Options) http.Handler {
@@ -54,6 +59,11 @@ func New(o Options) http.Handler {
 	env.Procs = o.Procs
 	env.Diag = o.Diag
 	tools.Register(mcpServer, env, o.Tools)
+	promptNames := prompts.Register(mcpServer, prompts.Options{
+		Jobs:      o.Jobs,
+		Files:     o.Files,
+		FileRoots: o.FileRoots,
+	})
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
@@ -84,11 +94,12 @@ func New(o Options) http.Handler {
 		writeJSON(w, map[string]any{
 			"status": "ok", "version": o.Version, "upstream": o.Upstream, "profile": o.profileName(),
 			"strict": o.Strict, "tools": names, "tools_count": len(names), "expected_tools_count": len(profile.Tools),
-			"builtin_tools": builtin,
+			"builtin_tools": builtin, "prompts": promptNames,
 		})
 	})
+	// Stateless mode is required for MCP 2026-07-28 (server/discover) while still accepting legacy initialize.
 	mux.Handle("/mcp", mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return mcpServer },
-		&mcp.StreamableHTTPOptions{SessionTimeout: 30 * time.Minute}))
+		&mcp.StreamableHTTPOptions{Stateless: true}))
 
 	// /health needs no key, but it obeys the IP allowlist like every other path: a tailnet device that is not allowed
 	// learns nothing, not even the version. The PC's own Tailscale address is in the allowlist, so local checks work.

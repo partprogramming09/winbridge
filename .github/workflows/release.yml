@@ -1,10 +1,11 @@
 name: Release
 
-# Publishes the Windows agent and the macOS client with their hashes and a provenance attestation when a version tag is
-# pushed. No bundle is published: it carries each user's SSH public key, so users build it with build_bundle.py.
+# Publishes the Windows agent and the macOS client with their hashes (and a provenance attestation in a public repo)
+# when a version tag is pushed. Tags are winbridge-vX.Y.Z because plain v* tags belong to upstream winremote. No bundle
+# is published: it carries each user's SSH public key, so users build it with build_bundle.py.
 on:
   push:
-    tags: ["v*"]
+    tags: ["winbridge-v*"]
 
 permissions: {}
 
@@ -29,10 +30,10 @@ jobs:
       - name: Build the binaries
         run: |
           set -euo pipefail
-          if ! [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "tag $GITHUB_REF_NAME is not vMAJOR.MINOR.PATCH" >&2; exit 1
+          if ! [[ "$GITHUB_REF_NAME" =~ ^winbridge-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "tag $GITHUB_REF_NAME is not winbridge-vMAJOR.MINOR.PATCH" >&2; exit 1
           fi
-          version="${GITHUB_REF_NAME#v}"
+          version="${GITHUB_REF_NAME#winbridge-v}"
           mkdir dist
           (cd agent && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${version}" \
             -o ../dist/winbridge-agent-windows-amd64.exe ./cmd/winbridge-agent)
@@ -62,12 +63,18 @@ jobs:
       - name: Write SHA256SUMS
         working-directory: dist
         run: sha256sum winbridge-agent-windows-amd64.exe winbridge-darwin-arm64 winbridge-darwin-amd64 > SHA256SUMS
-      - uses: actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f # v3.2.0
+      # Attestations in private repos need GitHub Enterprise Cloud; there SHA256SUMS is the only check.
+      - if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f # v3.2.0
         with:
           subject-path: dist/*
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
+          PRIVATE: ${{ github.event.repository.private }}
         run: |
+          set -euo pipefail
+          notes="See CHANGELOG.md. Verify with: shasum -a 256 -c SHA256SUMS"
+          if [ "$PRIVATE" != "true" ]; then notes="$notes, and gh attestation verify <file> -R $GITHUB_REPOSITORY"; fi
           gh release create "$GITHUB_REF_NAME" dist/* -R "$GITHUB_REPOSITORY" \
-            --title "WinBridge ${GITHUB_REF_NAME#v}" --notes "See CHANGELOG.md. Verify with: shasum -a 256 -c SHA256SUMS, and gh attestation verify <file> -R $GITHUB_REPOSITORY"
+            --title "WinBridge ${GITHUB_REF_NAME#winbridge-v}" --notes "$notes"

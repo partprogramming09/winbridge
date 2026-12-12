@@ -55,6 +55,8 @@ func (f *fakeRunner) Run(name string, args []string, stdin string) (string, erro
 var testHost = Host{Address: "100.64.0.9", Port: 8091, User: "alice", SSHKey: "~/.ssh/k", KeychainService: "svc", ClientIP: "100.64.0.2"}
 
 func TestConfigRoundTripAndResolve(t *testing.T) {
+	t.Setenv("WINBRIDGE_HOST", "")
+	t.Chdir(t.TempDir())
 	path := filepath.Join(t.TempDir(), "sub", "hosts.json")
 	cfg, err := loadConfig(path)
 	if err != nil || len(cfg.Hosts) != 0 {

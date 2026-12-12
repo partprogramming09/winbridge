@@ -7,7 +7,7 @@ import (
 )
 
 // DefaultLimit is how many processes Filter returns when the caller gives no limit.
-const DefaultLimit = 200
+const DefaultLimit = 50
 
 // Process is one running process.
 type Process struct {

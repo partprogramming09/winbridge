@@ -115,7 +115,7 @@ func TestDiagnoseReturnsStructuredReportAndChecksRange(t *testing.T) {
 	if !ok || m["version"] != "x" {
 		t.Errorf("structured content missing: %#v", res.StructuredContent)
 	}
-	if !strings.Contains(textOf(res), `"pid": 7`) {
+	if !strings.Contains(textOf(res), `"pid":7`) {
 		t.Errorf("text should carry the same JSON: %q", textOf(res))
 	}
 	for _, bad := range []string{`{"log_lines":-1}`, `{"log_lines":201}`, `{"other":1}`} {

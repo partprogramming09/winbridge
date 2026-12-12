@@ -72,8 +72,8 @@ function Invoke-WinBridgeDoctor {
     }
 
     $goExe = Join-Path $root 'app\go\winbridge-agent.exe'
-    $goOnly = (-not (Test-Path -LiteralPath $venvPython)) -and (Test-Path -LiteralPath $goExe)
-    if ($goOnly) {
+    $goSelected = Test-WinBridgeGoSelected
+    if ($goSelected) {
         $checks.Add((New-WinBridgeCheck -Name 'go_agent' -Status 'OK' -Detail $goExe))
     } elseif (Test-Path -LiteralPath $venvPython) {
         $checks.Add((New-WinBridgeCheck -Name 'python_environment' -Status 'OK' -Detail $venvPython))
@@ -105,7 +105,7 @@ function Invoke-WinBridgeDoctor {
     }
 
     $configSummary = $null
-    if ($goOnly) {
+    if ($goSelected) {
         $configSummary = Get-WinBridgeGoConfigSummary -AgentExe $goExe -ConfigPath $configPath
     } elseif (Test-Path -LiteralPath $venvPython -PathType Leaf) {
         $configSummary = Get-WinBridgeConfigSummary -VenvPython $venvPython -ConfigPath $configPath

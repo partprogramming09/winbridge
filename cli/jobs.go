@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -82,15 +83,18 @@ func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {
 func jobsCommand(c toolCaller, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("jobs", flag.ContinueOnError)
 	queue := fs.Bool("queue", false, "queue behind a running job instead of failing with busy")
+	stream := fs.Bool("stream", false, "print the job log as it runs")
 	offset := fs.Int("offset", 0, "log byte offset for status")
 	limit := fs.Int("limit", 0, "log bytes for status")
+	tail := fs.Int("tail", 0, "last N lines for logs")
+	grep := fs.String("grep", "", "regular expression filter for logs")
 	wait := fs.Int("timeout", 7200, "seconds `run` waits in total")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(pos) == 0 {
-		return errors.New("usage: winbridge jobs list|busy|submit JOB [K=V...]|run JOB [K=V...]|status ID|wait ID|cancel ID")
+		return errors.New("usage: winbridge jobs list|busy|submit JOB [K=V...]|run [--stream] JOB [K=V...]|status ID|logs ID [--tail N] [--grep RE]|wait ID|cancel ID")
 	}
 	sub, rest := pos[0], pos[1:]
 	idArg := func() (string, error) {
@@ -134,7 +138,7 @@ func jobsCommand(c toolCaller, args []string, out io.Writer) error {
 			fmt.Fprintln(out, id)
 			return nil
 		}
-		return runToEnd(c, id, time.Duration(*wait)*time.Second, out)
+		return runToEnd(c, id, time.Duration(*wait)*time.Second, *stream, out)
 	case "status":
 		id, err := idArg()
 		if err != nil {
@@ -143,6 +147,12 @@ func jobsCommand(c toolCaller, args []string, out io.Writer) error {
 		text, err := call(c, 30*time.Second, "JobStatus", map[string]any{"id": id, "offset": *offset, "limit": *limit}, true)
 		fmt.Fprintln(out, text)
 		return err
+	case "logs":
+		id, err := idArg()
+		if err != nil {
+			return err
+		}
+		return jobLogs(c, id, *tail, *grep, out)
 	case "wait":
 		id, err := idArg()
 		if err != nil {
@@ -199,15 +209,27 @@ func waitOnce(c toolCaller, id string, secs int) (jobStatus, error) {
 	return st, json.Unmarshal([]byte(text), &st)
 }
 
-// runToEnd waits for a job, then prints its state and the whole log; a job that did not end well is an error.
-func runToEnd(c toolCaller, id string, total time.Duration, out io.Writer) error {
+// runToEnd waits for a job, then prints its state and the whole log; when stream is true, log chunks are printed while
+// the job is still running. A job that did not end well is an error.
+func runToEnd(c toolCaller, id string, total time.Duration, stream bool, out io.Writer) error {
 	fmt.Fprintf(out, "job %s submitted\n", id)
 	deadline := time.Now().Add(total)
 	var st jobStatus
+	var offset int64
+	waitSlice := 100
+	if stream {
+		// Shorter WaitJob slices let us pull newly written log chunks before the job finishes.
+		waitSlice = 5
+	}
 	for {
 		var err error
-		if st, err = waitOnce(c, id, 100); err != nil {
+		if st, err = waitOnce(c, id, waitSlice); err != nil {
 			return fmt.Errorf("job %s: %w (it may still be running: winbridge jobs status %s)", id, err, id)
+		}
+		if stream {
+			if _, err := drainLog(c, id, &offset, out); err != nil {
+				return err
+			}
 		}
 		if st.ended() {
 			break
@@ -216,24 +238,12 @@ func runToEnd(c toolCaller, id string, total time.Duration, out io.Writer) error
 			return fmt.Errorf("job %s is still %s after %s; follow it with: winbridge jobs wait %s", id, st.State, total, id)
 		}
 	}
-	var offset int64
-	for {
-		text, err := call(c, 30*time.Second, "JobStatus", map[string]any{"id": id, "offset": offset, "limit": 40000}, true)
-		if err != nil {
-			return err
-		}
-		var part jobStatus
-		if err := json.Unmarshal([]byte(text), &part); err != nil {
-			return err
-		}
-		fmt.Fprint(out, part.Log)
-		if part.NextOffset >= part.LogSize || part.NextOffset == offset {
-			if part.Stderr != "" {
-				fmt.Fprintf(out, "\n[stderr]\n%s\n", part.Stderr)
-			}
-			break
-		}
-		offset = part.NextOffset
+	stderr, err := drainLog(c, id, &offset, out)
+	if err != nil {
+		return err
+	}
+	if stderr != "" {
+		fmt.Fprintf(out, "\n[stderr]\n%s\n", stderr)
 	}
 	code := "-"
 	if st.ExitCode != nil {
@@ -242,6 +252,83 @@ func runToEnd(c toolCaller, id string, total time.Duration, out io.Writer) error
 	fmt.Fprintf(out, "\njob %s: %s (exit code %s) %s\n", id, st.State, code, st.Error)
 	if st.State != "done" {
 		return fmt.Errorf("job %s ended %s", id, st.State)
+	}
+	return nil
+}
+
+// drainLog reads any available log chunks from *offset, writes them to out and updates *offset.
+func drainLog(c toolCaller, id string, offset *int64, out io.Writer) (string, error) {
+	var stderr string
+	for {
+		text, err := call(c, 30*time.Second, "JobStatus", map[string]any{"id": id, "offset": *offset, "limit": 40000}, true)
+		if err != nil {
+			return "", err
+		}
+		var part jobStatus
+		if err := json.Unmarshal([]byte(text), &part); err != nil {
+			return "", err
+		}
+		fmt.Fprint(out, part.Log)
+		if part.Stderr != "" {
+			stderr = part.Stderr
+		}
+		if part.NextOffset >= part.LogSize || part.NextOffset == *offset {
+			*offset = part.NextOffset
+			return stderr, nil
+		}
+		*offset = part.NextOffset
+	}
+}
+
+// jobLogs fetches the job's log and optionally filters by regex and keeps only the last tail lines.
+func jobLogs(c toolCaller, id string, tail int, pattern string, out io.Writer) error {
+	if tail < 0 {
+		return fmt.Errorf("--tail must be non-negative, got %d", tail)
+	}
+	var re *regexp.Regexp
+	if pattern != "" {
+		var err error
+		re, err = regexp.Compile(pattern)
+		if err != nil {
+			return fmt.Errorf("invalid --grep pattern: %w", err)
+		}
+	}
+	var buf strings.Builder
+	var offset int64
+	if _, err := drainLog(c, id, &offset, &buf); err != nil {
+		return err
+	}
+	raw := buf.String()
+	if raw == "" {
+		return nil
+	}
+	raw = strings.TrimSuffix(raw, "\n")
+	lines := strings.Split(raw, "\n")
+	if re != nil {
+		filtered := lines[:0]
+		for _, line := range lines {
+			if re.MatchString(line) {
+				filtered = append(filtered, line)
+			}
+		}
+		lines = filtered
+	}
+	if tail > 0 && len(lines) > tail {
+		cut := len(lines) - tail
+		hasStderr := false
+		for i := 0; i < cut; i++ {
+			if lines[i] == "[stderr]" {
+				hasStderr = true
+				break
+			}
+		}
+		lines = lines[cut:]
+		if hasStderr {
+			lines = append([]string{"[stderr]"}, lines...)
+		}
+	}
+	for _, line := range lines {
+		fmt.Fprintln(out, line)
 	}
 	return nil
 }

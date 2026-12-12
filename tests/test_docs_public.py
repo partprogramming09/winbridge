@@ -65,7 +65,7 @@ def test_no_upstream_leftovers_and_changelog_has_a_winbridge_entry():
     first_entry = next(
         line for line in changelog.splitlines() if line.startswith("## ") and not line.startswith("## [Unreleased]")
     )
-    assert first_entry.startswith("## [0.1.0]"), first_entry
+    assert first_entry.startswith("## [0.2.0]"), first_entry
     assert "## Upstream history (winremote-mcp, up to 0.4.24)" in changelog
 
 
@@ -132,8 +132,12 @@ def test_public_docs_do_not_link_to_working_material():
         assert name not in index, name
 
 
+# WinBridge's own skill is written for this fork; every other page under skill/ comes from upstream.
+OWN_SKILL_DIR = REPO_ROOT / "skill" / "claude" / "winbridge"
+
+
 def test_inherited_skill_pages_carry_the_upstream_notice():
-    pages = sorted((REPO_ROOT / "skill").rglob("*.md"))
+    pages = sorted(p for p in (REPO_ROOT / "skill").rglob("*.md") if OWN_SKILL_DIR not in p.parents)
     assert pages
     for page in pages:
         head = "\n".join(_read(page).splitlines()[:8])

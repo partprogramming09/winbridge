@@ -9,6 +9,7 @@ Antes de escribir un doc nuevo, buscar aquí si el tema ya existe; nunca explica
 WinBridge:
 
 - [architecture.md](architecture.md): ¿Qué piezas tiene WinBridge, cómo se conectan y qué garantiza el modo estricto?
+- [guides/como-funciona.md](guides/como-funciona.md): ¿Cómo funciona WinBridge, explicado con analogías, diagramas y pasos?
 - [guides/operar-winbridge.md](guides/operar-winbridge.md): ¿Cómo se instala, se empareja, se opera día a día y se actualiza (y qué partes están por reconciliar con el agente Go)?
 - [AGENT-CONTRACT.md](AGENT-CONTRACT.md): ¿Qué contrato (HTTP, modo estricto, configuración, herramientas) debe cumplir el agente de WinBridge?
 - [GATEWAY.md](GATEWAY.md): ¿Cómo llama el agente a herramientas de otros servidores MCP locales y qué protege y qué no?
@@ -35,4 +36,6 @@ Heredados de upstream (`winremote-mcp 0.4.24`; describen el servidor Python orig
 - [diagrams/pairing.png](diagrams/pairing.png) ([pairing.html](diagrams/pairing.html)): cómo viaja la clave en el pairing.
 - [diagrams/modo-estricto.png](diagrams/modo-estricto.png) ([modo-estricto.html](diagrams/modo-estricto.html)): las cuatro reglas del arranque estricto.
 - [diagrams/trabajos.png](diagrams/trabajos.png) ([trabajos.html](diagrams/trabajos.html)): flujo del ejecutor de trabajos.
+- [diagrams/receta.png](diagrams/receta.png) ([receta.html](diagrams/receta.html)): cómo se resuelve una receta.
+- [diagrams/version.png](diagrams/version.png) ([version.html](diagrams/version.html)): cómo llega una versión nueva y cómo vuelve atrás.
 - [diagrams/pasarela.png](diagrams/pasarela.png) ([pasarela.html](diagrams/pasarela.html)): la pasarela MCP y sus verificaciones.

@@ -124,6 +124,19 @@ With auth:
 - `ScreenRecord` with `duration=3, fps=5, max_width=640` for lightweight GIFs
 - `OCR` works best with `pip install winremote-mcp[ocr]` (pytesseract)
 
+## WinBridge agent recipes
+
+These recipes exist only in the WinBridge Go agent. The upstream Python server described on this page does not offer them.
+
+- `ui-check` (args `app`, `goal`): focus a window, act with `waitMs` and `snapshot: true`, verify on screen. Always offered.
+- `remote-build` (args `job`, `params`): run an allowed job, wait, read the first error. Offered only with jobs enabled.
+- `log-debug` (arg `path`): read the end of a log with `ReadFile` and `tail_bytes`. Offered only with `[files]` enabled.
+- Every argument is optional: without it the recipe has the agent discover the window, job or newest file; a bare file
+  name (`app.log`) is looked up in the readable folders.
+- Some clients split command arguments on spaces: quote any value that has spaces (`"Bloc de notas"`, `"A=1 B=2"`).
+
+A job's stdout is also readable as the resource `winbridge://jobs/<id>/log` (last 256 KiB; stderr stays in `JobStatus`).
+
 ## Health Check
 
 ```bash

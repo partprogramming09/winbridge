@@ -47,6 +47,9 @@ func TestMCPClientSendsKeyAndSessionAndReadsJSONAndSSE(t *testing.T) {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&msg)
 		switch msg.Method {
+		case "server/discover":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"error":{"code":-32601,"message":"method not found"}}`, *msg.ID)
 		case "initialize":
 			w.Header().Set("Mcp-Session-Id", "S1")
 			w.Header().Set("Content-Type", "application/json")
@@ -171,5 +174,77 @@ func TestTakeHostPullsTheFlagFromAnywhere(t *testing.T) {
 	host, rest := takeHost([]string{"run", "x", "--host", "laptop", "A=1"})
 	if host != "laptop" || strings.Join(rest, " ") != "run x A=1" {
 		t.Fatalf("host=%q rest=%v", host, rest)
+	}
+}
+
+func TestJobsLogsTailAndGrep(t *testing.T) {
+	fullLog := "ok 1\nerr first\nok 2\nerr second\nerr third\nok 3\n"
+	c := &scriptedCaller{fn: func(name string, args map[string]any) (string, bool, error) {
+		if name != "JobStatus" {
+			return "", true, fmt.Errorf("unexpected tool %s", name)
+		}
+		return fmt.Sprintf(`{"id":"j1","state":"done","log":%q,"log_size":%d,"next_offset":%d}`, fullLog, len(fullLog), len(fullLog)), false, nil
+	}}
+	var out bytes.Buffer
+	if err := jobsCommand(c, []string{"logs", "j1", "--tail", "2", "--grep", "err"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	want := "err second\nerr third\n"
+	if out.String() != want {
+		t.Fatalf("got %q, want %q", out.String(), want)
+	}
+}
+
+func TestJobsRunStreamPrintsWhileRunning(t *testing.T) {
+	waits := 0
+	c := &scriptedCaller{fn: func(name string, args map[string]any) (string, bool, error) {
+		switch name {
+		case "SubmitJob":
+			return `{"id":"j2"}`, false, nil
+		case "WaitJob":
+			waits++
+			if waits == 1 {
+				return `{"id":"j2","state":"running"}`, false, nil
+			}
+			return `{"id":"j2","state":"done","exit_code":0}`, false, nil
+		case "JobStatus":
+			off := args["offset"].(int64)
+			if off == 0 {
+				return `{"id":"j2","state":"running","log":"part1\n","log_size":6,"next_offset":6}`, false, nil
+			}
+			if off == 6 && waits >= 2 {
+				return `{"id":"j2","state":"done","log":"part2\n","log_size":12,"next_offset":12}`, false, nil
+			}
+			return fmt.Sprintf(`{"id":"j2","state":"done","log":"","log_size":%d,"next_offset":%d}`, off, off), false, nil
+		}
+		return "", true, fmt.Errorf("unexpected tool %s", name)
+	}}
+	var out bytes.Buffer
+	if err := jobsCommand(c, []string{"run", "--stream", "build"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	if !strings.Contains(got, "part1\npart2\n") {
+		t.Fatalf("expected streamed log parts, got %q", got)
+	}
+	if c.count("JobStatus") < 2 {
+		t.Fatalf("expected JobStatus to be polled while running, got %d calls", c.count("JobStatus"))
+	}
+}
+
+func TestJobsLogsTailNegativeAndStderrHeader(t *testing.T) {
+	c := &scriptedCaller{fn: func(name string, args map[string]any) (string, bool, error) {
+		return `{"id":"j1","state":"done","log":"[stderr]\nline1\nline2\nline3\n","log_size":26,"next_offset":26}`, false, nil
+	}}
+	var out bytes.Buffer
+	if err := jobsCommand(c, []string{"logs", "j1", "--tail", "-1"}, &out); err == nil {
+		t.Fatal("expected error for negative --tail")
+	}
+	out.Reset()
+	if err := jobsCommand(c, []string{"logs", "j1", "--tail", "2"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "[stderr]\nline2\nline3\n" {
+		t.Fatalf("got %q, want %q", out.String(), "[stderr]\nline2\nline3\n")
 	}
 }
