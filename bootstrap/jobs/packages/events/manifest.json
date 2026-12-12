@@ -1,0 +1,16 @@
+{
+  "jobs": {
+    "events": {
+      "script": "events.ps1",
+      "timeout_s": 60,
+      "session": 1,
+      "description": "Read-only list of app crashes and hangs, video driver resets and system failures from the Windows Event Viewer (Application and System logs only)",
+      "params": {
+        "Kind": "^(crash|gpu|system|all)$",
+        "Hours": "^([1-9]|[1-9][0-9]|1[0-5][0-9]|16[0-8])$",
+        "Max": "^([1-9]|[1-9][0-9]|1[0-9][0-9]|200)$",
+        "Name": "^[A-Za-z0-9_.-]{0,60}$"
+      }
+    }
+  }
+}
