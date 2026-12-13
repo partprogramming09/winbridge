@@ -727,6 +727,15 @@ try {
         }
     }
 
+    # An 8.3 short name (APPLOC~1) or the Sysnative alias names a writable folder without matching its long name.
+    foreach ($alias in @('System32\\APPLOC~1', 'System32\\TASKS_~1', 'REGIST~1\\CRMLog', 'Sysnative\\FxsTmp', 'SYSNATIVE\\com\\dmp')) {
+        Test-Case ('merge rejects an exe in Windows\' + $alias.Replace('\\', '\') + ' without sha256') {
+            $json = New-ProjectsJson -Body ('{"path":"C:\\s","build":{"exe":"C:\\Windows\\' + $alias + '\\b.exe","args":[]}}')
+            $msg = Get-TestMergeError -Packages @(@{ Json = $json })
+            Assert-True ($msg -match 'sha256') -Name 'it asks for a sha256' -Detail $msg
+        }
+    }
+
     Test-Case 'merge: a job that requires a registry appears only when the registry exists' {
         $jobP = '{"jobs":{"bt":{"script":"bt.ps1","requires":"projects"},"gb":{"script":"gb.ps1","requires":"tools.presentmon"},"plain":{"script":"plain.ps1"}}}'
         $none = Invoke-TestMerge -Packages @(@{ Json = $jobP; Scripts = @('bt.ps1', 'gb.ps1', 'plain.ps1') })

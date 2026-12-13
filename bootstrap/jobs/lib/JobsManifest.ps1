@@ -14,11 +14,13 @@ function Test-WinBridgeUnder {
 # needs a sha256 like any other. A deny list cannot be complete; it covers the well-known ones.
 $script:WinBridgeWritableUnderTrusted = @('Temp', 'Tasks', 'tracing', 'Debug', 'System32\Tasks', 'System32\spool', 'SysWOW64\Tasks', 'inbox', 'cancel',
     'Registration\CRMLog', 'System32\FxsTmp', 'System32\com\dmp', 'System32\Microsoft\Crypto\RSA\MachineKeys', 'System32\Tasks_Migrated',
-    'System32\AppLocker', 'SysWOW64\FxsTmp', 'SysWOW64\com\dmp')
+    'System32\AppLocker', 'SysWOW64\FxsTmp', 'SysWOW64\com\dmp', 'Sysnative')
 
 function Test-WinBridgeTrusted {
     param([string]$Path, [string[]]$TrustedRoots)
     if (-not (Test-WinBridgeUnder -Path $Path -Roots $TrustedRoots)) { return $false }
+    # An 8.3 short name (APPLOC~1) reaches a writable folder without matching its long name in the list below.
+    if ($Path.Contains('~')) { return $false }
     foreach ($t in @($TrustedRoots | Where-Object { $_ })) {
         $writable = @($script:WinBridgeWritableUnderTrusted | ForEach-Object { $t.TrimEnd('\') + '\' + $_ })
         if (Test-WinBridgeUnder -Path $Path -Roots $writable) { return $false }

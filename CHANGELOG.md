@@ -24,7 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Eight more writable folders under `C:\Windows` need a `sha256` for an executable in the jobs manifest:
   `Registration\CRMLog`, `System32\FxsTmp`, `System32\com\dmp`, `System32\Microsoft\Crypto\RSA\MachineKeys`,
   `System32\Tasks_Migrated`, `System32\AppLocker`, `SysWOW64\FxsTmp` and `SysWOW64\com\dmp`. A manifest that passes today
-  with an `.exe` in one of them will be rejected until it gets its `sha256`.
+  with an `.exe` in one of them will be rejected until it gets its `sha256`. The same goes for a path written with an 8.3
+  short name (a `~` in it, such as `APPLOC~1`) or through `C:\Windows\Sysnative`, which could name those folders without
+  matching their long names.
 
 ## [0.3.1] - 2026-12-13
 
