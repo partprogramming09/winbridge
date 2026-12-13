@@ -60,10 +60,9 @@ def test_community_files_exist_and_issue_form_blocks_security_reports():
 
 
 def test_no_upstream_leftovers_and_changelog_has_a_winbridge_entry():
-    # The image built the agent outside the strict profile (ADR 0001), so neither it nor its demo config is kept.
-    for name in ("Dockerfile", ".dockerignore", "docker", "mkdocs.yml", "README.zh-CN.md"):
+    # The upstream image ran the agent outside the strict profile (ADR 0001); only the describe image stays (ADR 0008).
+    for name in ("docker", "mkdocs.yml", "README.zh-CN.md"):
         assert not (REPO_ROOT / name).exists(), name
-    assert "docker" not in _read(REPO_ROOT / ".github" / "dependabot.yml")
     assert json.loads(_read(REPO_ROOT / "glama.json")) == {
         "$schema": "https://glama.ai/mcp/schemas/server.json",
         "maintainers": ["partprogramming09"],
@@ -149,3 +148,10 @@ def test_inherited_skill_pages_carry_the_upstream_notice():
     for page in pages:
         head = "\n".join(_read(page).splitlines()[:8])
         assert "Inherited from upstream" in head, page.relative_to(REPO_ROOT).as_posix()
+
+
+def test_dockerfile_only_builds_describe_image_without_expose():
+    dockerfile = _read(REPO_ROOT / "Dockerfile")
+    assert "EXPOSE" not in dockerfile
+    assert "winbridge-agent" not in dockerfile
+    assert "winbridge-describe" in dockerfile

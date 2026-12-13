@@ -47,8 +47,13 @@ const instructions = "WinBridge MCP Server. Controls a Windows desktop over Tail
 	"Use Diagnose instead of screenshots to check agent health. " +
 	"Prompts (ui-check, remote-build, log-debug) provide ready-to-use workflows built from the current host state."
 
-// New returns the HTTP handler of the agent.
-func New(o Options) http.Handler {
+// NewMCPServer builds the MCP server with its tools and prompts.
+func NewMCPServer(o Options) *mcp.Server {
+	s, _ := newMCPServer(o)
+	return s
+}
+
+func newMCPServer(o Options) (*mcp.Server, []string) {
 	mcpServer := mcp.NewServer(&mcp.Implementation{Name: "winbridge-mcp", Version: o.Version},
 		&mcp.ServerOptions{Instructions: instructions})
 	env := tools.NewEnv(o.Desktop)
@@ -64,6 +69,12 @@ func New(o Options) http.Handler {
 		Files:     o.Files,
 		FileRoots: o.FileRoots,
 	})
+	return mcpServer, promptNames
+}
+
+// New returns the HTTP handler of the agent.
+func New(o Options) http.Handler {
+	mcpServer, promptNames := newMCPServer(o)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
