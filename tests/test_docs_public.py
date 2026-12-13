@@ -60,7 +60,7 @@ def test_community_files_exist_and_issue_form_blocks_security_reports():
 
 
 def test_no_upstream_leftovers_and_changelog_has_a_winbridge_entry():
-    # The upstream image and demo config ran the agent outside the strict profile (ADR 0001); only the describe image (ADR 0008) stays.
+    # The upstream image ran the agent outside the strict profile (ADR 0001); only the describe image stays (ADR 0008).
     for name in ("docker", "mkdocs.yml", "README.zh-CN.md"):
         assert not (REPO_ROOT / name).exists(), name
     assert json.loads(_read(REPO_ROOT / "glama.json")) == {
