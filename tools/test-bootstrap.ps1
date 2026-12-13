@@ -746,6 +746,9 @@ try {
         $jobP = '{"jobs":{"a":{"script":"s.ps1","requires":"projects"},"b":{"script":"s.ps1"}}}'
         $m = Invoke-TestMerge -Packages @(@{ Json = $jobP; Scripts = @('s.ps1') })
         Assert-Equal -Expected 's.ps1' -Actual (@($m.scripts.Keys) -join ',') -Name 'the shared script stays'
+        $mixed = '{"jobs":{"a":{"script":"S.ps1","requires":"projects"},"b":{"script":"s.ps1"}}}'
+        $m2 = Invoke-TestMerge -Packages @(@{ Json = $mixed; Scripts = @('s.ps1') })
+        Assert-Equal -Expected 1 -Actual @($m2.scripts.Keys).Count -Name 'a shared script in another case stays too'
     }
 
     $staleCases = @(

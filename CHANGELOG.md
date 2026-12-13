@@ -11,8 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- The job runner starts every job script with `-NonInteractive`: a script that asks for console input now fails at once
-  instead of waiting until its time limit.
+- The job runner starts every job script with `-NonInteractive`: a script that asks for console input now gets an error
+  at once instead of waiting until its time limit.
 - `app-run` says "the process exited before showing a window: a launcher may have opened the app in another process" when
   the process ends without a window, instead of the "no window" warning that looked like a failure. The `pid=`, `window=`
   and `exited=` lines do not change.

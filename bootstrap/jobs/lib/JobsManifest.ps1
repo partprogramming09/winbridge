@@ -181,7 +181,7 @@ function Merge-WinBridgePackages {
             $gone = [string]$jobs[$name].script
             $jobs.Remove($name)
             # The script of a left-out job is not installed, unless a job that stays shares it.
-            if (-not @($jobs.Values | Where-Object { [string]$_.script -ceq $gone })) { $scripts.Remove($gone) }
+            if (-not @($jobs.Values | Where-Object { [string]$_.script -eq $gone })) { $scripts.Remove($gone) }
         }
     }
     return [ordered]@{ jobs = $jobs; apps = $apps; env = $envVars; projects = $projects; tools = $tools; scripts = $scripts }
