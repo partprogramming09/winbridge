@@ -741,6 +741,370 @@ try {
         Assert-True ($bad -match 'args regex') -Name 'the args regex rule is kept' -Detail $bad
     }
 
+    # events job: the filters, the formatter and the reader wrapper are pure; Get-WinEvent only runs in events.ps1.
+    . (Join-Path $bootstrapRoot 'jobs\lib\WinBridgeEvents.ps1')
+    $evNow = [datetime]'2026-12-12T12:00:00'
+    function Get-EvRules {
+        param([string]$Kind)
+        return @(Get-WinBridgeEventFilter -Kind $Kind -Hours 24 -Now $evNow)
+    }
+    function New-FakeEvent {
+        param([datetime]$Time = $evNow, [string]$Provider = 'Application Error', [int]$Id = 1000, [string]$Message = 'm', [object[]]$Props = @())
+        return [pscustomobject]@{ TimeCreated = $Time; ProviderName = $Provider; Id = $Id; Message = $Message; Properties = @($Props | ForEach-Object { [pscustomobject]@{ Value = $_ } }) }
+    }
+    function Get-EvError {
+        param([scriptblock]$Body)
+        try { & $Body | Out-Null } catch { return $_.Exception.Message }
+        return ''
+    }
+    $noEventsReader = {
+        param($f, $m)
+        $rec = New-Object Management.Automation.ErrorRecord ([Exception]'No events were found'), 'NoMatchingEventsFound,Microsoft.PowerShell.Commands.GetWinEventCommand', ([Management.Automation.ErrorCategory]::ObjectNotFound), $null
+        throw $rec
+    }
+
+    Test-Case 'events filter crash: one sub-rule per provider, each with its own ids' {
+        $r = Get-EvRules 'crash'
+        Assert-Equal -Expected 3 -Actual $r.Count -Name 'three sub-rules'
+        Assert-True ($r[0] -is [hashtable]) -Name 'each rule is a hashtable'
+        $byProv = @{}
+        foreach ($x in $r) { $byProv[[string]$x.ProviderName] = $x }
+        Assert-Equal -Expected 'Application' -Actual $byProv['Application Error'].LogName -Name 'log'
+        Assert-Equal -Expected '1000' -Actual (@($byProv['Application Error'].Id) -join ',') -Name 'Application Error id'
+        Assert-Equal -Expected '1002' -Actual (@($byProv['Application Hang'].Id) -join ',') -Name 'Application Hang id'
+        Assert-Equal -Expected '1001' -Actual (@($byProv['Windows Error Reporting'].Id) -join ',') -Name 'WER id'
+        Assert-True (-not $byProv['Application Error'].ContainsKey('Level')) -Name 'crash has no level filter'
+    }
+
+    Test-Case 'events filter gpu: Display 4101 has no level, vendor drivers are level 1-2' {
+        $r = Get-EvRules 'gpu'
+        Assert-Equal -Expected 2 -Actual $r.Count -Name 'two sub-rules'
+        $display = @($r | Where-Object { @($_.ProviderName) -contains 'Display' })
+        Assert-Equal -Expected 1 -Actual $display.Count -Name 'one Display rule'
+        Assert-Equal -Expected '4101' -Actual (@($display[0].Id) -join ',') -Name 'Display id'
+        Assert-True (-not $display[0].ContainsKey('Level')) -Name '4101 is a warning, so it carries no level'
+        $vendor = @($r | Where-Object { @($_.ProviderName) -contains 'nvlddmkm' })
+        Assert-Equal -Expected 1 -Actual $vendor.Count -Name 'one vendor rule'
+        Assert-Equal -Expected 'amdkmdag,amdwddmg,igfx,nvlddmkm' -Actual ((@($vendor[0].ProviderName) | Sort-Object) -join ',') -Name 'vendor providers'
+        Assert-Equal -Expected '1,2' -Actual (@($vendor[0].Level) -join ',') -Name 'vendor level'
+        Assert-Equal -Expected 'System' -Actual $vendor[0].LogName -Name 'log'
+    }
+
+    Test-Case 'events filter system: service, power, shutdown and hardware sub-rules' {
+        $r = Get-EvRules 'system'
+        Assert-Equal -Expected 4 -Actual $r.Count -Name 'four sub-rules'
+        $scm = @($r | Where-Object { @($_.ProviderName) -contains 'Service Control Manager' })
+        Assert-Equal -Expected '7000,7009,7023,7024,7031,7034' -Actual ((@($scm[0].Id) | Sort-Object) -join ',') -Name 'SCM ids'
+        $kp = @($r | Where-Object { @($_.ProviderName) -contains 'Microsoft-Windows-Kernel-Power' })
+        Assert-Equal -Expected '41' -Actual (@($kp[0].Id) -join ',') -Name 'Kernel-Power id'
+        $el = @($r | Where-Object { @($_.ProviderName) -contains 'EventLog' })
+        Assert-Equal -Expected '6008' -Actual (@($el[0].Id) -join ',') -Name 'EventLog id'
+        $hw = @($r | Where-Object { @($_.ProviderName) -contains 'Ntfs' })
+        Assert-Equal -Expected 'disk,Microsoft-Windows-WHEA-Logger,Ntfs' -Actual ((@($hw[0].ProviderName) | Sort-Object) -join ',') -Name 'hardware providers'
+        Assert-Equal -Expected '1,2' -Actual (@($hw[0].Level) -join ',') -Name 'hardware level'
+        Assert-True (-not $hw[0].ContainsKey('Id')) -Name 'hardware rule has no id filter'
+    }
+
+    Test-Case 'events filter all: the union of the three kinds, StartTime from Hours' {
+        $all = Get-EvRules 'all'
+        Assert-Equal -Expected 9 -Actual $all.Count -Name '3 + 2 + 4 sub-rules'
+        foreach ($x in $all) { Assert-Equal -Expected ($evNow.AddHours(-24)) -Actual $x.StartTime -Name 'StartTime' }
+        $one = @(Get-WinBridgeEventFilter -Kind 'gpu' -Hours 168 -Now $evNow)
+        Assert-Equal -Expected ($evNow.AddHours(-168)) -Actual $one[0].StartTime -Name 'StartTime for 168 hours'
+    }
+
+    Test-Case 'events filter never names the Security log' {
+        foreach ($x in (Get-EvRules 'all')) {
+            Assert-True (@('Application', 'System') -ccontains $x.LogName) -Name 'only Application or System' -Detail $x.LogName
+            foreach ($k in $x.Keys) { Assert-True (([string]($x[$k] -join ',')) -notmatch 'Security') -Name 'no value mentions Security' }
+        }
+        $src = Get-Content -LiteralPath (Join-Path $bootstrapRoot 'jobs\lib\WinBridgeEvents.ps1') -Raw
+        Assert-True ($src -notmatch "LogName\s*=\s*'Security'") -Name 'the library never asks for the Security log'
+    }
+
+    $evFilterErrors = @(
+        @{ N = 'Hours 0'; Kind = 'all'; Hours = 0 }
+        @{ N = 'Hours 169'; Kind = 'all'; Hours = 169 }
+        @{ N = 'Hours -5'; Kind = 'gpu'; Hours = -5 }
+        @{ N = 'an unknown Kind'; Kind = 'security'; Hours = 24 }
+        @{ N = 'Kind in another letter case'; Kind = 'GPU'; Hours = 24 }
+        @{ N = 'an empty Kind'; Kind = ''; Hours = 24 }
+    )
+    foreach ($c in $evFilterErrors) {
+        Test-Case ('events filter rejects ' + $c.N) {
+            $k = $c.Kind; $h = $c.Hours
+            Assert-Throws -Body { Get-WinBridgeEventFilter -Kind $k -Hours $h -Now $evNow } -Name 'it throws'
+        }
+    }
+
+    Test-Case 'events format: one line with time, type, provider and id, subject and message' {
+        $e = New-FakeEvent -Time ([datetime]'2026-12-12T09:05:07') -Provider 'Application Error' -Id 1000 -Message 'Faulting application' -Props @('game.exe', '1.0', '0', 'ntdll.dll')
+        $line = Format-WinBridgeEvent -Event $e -Kind 'crash'
+        Assert-Equal -Expected '2026-12-12 09:05:07 | crash | Application Error 1000 | game.exe (ntdll.dll) | Faulting application' -Actual $line -Name 'line'
+    }
+
+    Test-Case 'events format: a multi-line message becomes one line of at most 300 characters' {
+        $long = 'first line' + "`r`n" + ('x' * 900) + "`n" + 'last'
+        $line = Format-WinBridgeEvent -Event (New-FakeEvent -Message $long) -Kind 'crash'
+        Assert-True ($line -notmatch '[\x00-\x1f\x7f]') -Name 'no line break or control character' -Detail $line
+        $msg = ($line -split ' \| ', 5)[4]
+        Assert-Equal -Expected 'first line' -Actual $msg -Name 'only the first line of the message'
+        $big = Format-WinBridgeEvent -Event (New-FakeEvent -Message ('y' * 900)) -Kind 'crash'
+        Assert-Equal -Expected 300 -Actual (($big -split ' \| ', 5)[4]).Length -Name 'truncated to 300'
+        $ctl = Format-WinBridgeEvent -Event (New-FakeEvent -Message ("a" + [char]7 + "b" + [char]9 + "c" + [char]0x2028 + "d")) -Kind 'crash'
+        Assert-True ($ctl -notmatch '[\x00-\x1f\x7f\u0085\u2028\u2029]') -Name 'control characters are gone' -Detail $ctl
+    }
+
+    Test-Case 'events format: the user profile folder becomes %USERPROFILE%' {
+        $msg = 'Faulting module path: C:\Users\alice\AppData\Local\Game\x.dll and c:\users\bob\Desktop\y.exe'
+        $line = Format-WinBridgeEvent -Event (New-FakeEvent -Message $msg -Props @('C:\Users\alice\g.exe', '1', '0', 'C:\Users\alice\x.dll')) -Kind 'crash'
+        Assert-True ($line -notmatch 'alice|bob') -Name 'no user name left' -Detail $line
+        Assert-True ($line.Contains('%USERPROFILE%\AppData\Local\Game\x.dll')) -Name 'replaced in the message' -Detail $line
+        Assert-True ($line.Contains('%USERPROFILE%\Desktop\y.exe')) -Name 'replaced in the second path' -Detail $line
+    }
+
+    $evProfileCases = @(
+        @{ N = 'two paths in one text'; In = 'profile C:\Users\alice and D:\Users\alice;'; Want = 'profile %USERPROFILE% and %USERPROFILE%;' }
+        @{ N = 'a path at the end'; In = 'at C:\Users\alice'; Want = 'at %USERPROFILE%' }
+        @{ N = 'a path with forward slashes'; In = 'at C:/Users/alice/x/y.dll ok'; Want = 'at %USERPROFILE%/x/y.dll ok' }
+        @{ N = 'a quoted path'; In = 'open "C:\Users\alice\a.txt" now'; Want = 'open "%USERPROFILE%\a.txt" now' }
+        @{ N = 'a path with a trailing backslash'; In = 'C:\Users\alice\'; Want = '%USERPROFILE%\' }
+        @{ N = 'a name with a space before a separator'; In = 'C:\Users\alice doe\AppData\x.exe'; Want = '%USERPROFILE%\AppData\x.exe' }
+        @{ N = 'a name with a space and forward slashes'; In = 'C:/Users/alice doe/x'; Want = '%USERPROFILE%/x' }
+        @{ N = 'a UNC path is left alone'; In = '\\server\share\Users\alice\x'; Want = '\\server\share\Users\alice\x' }
+    )
+    foreach ($c in $evProfileCases) {
+        Test-Case ('events format: profile redaction, ' + $c.N) {
+            Assert-Equal -Expected $c.Want -Actual (ConvertTo-WinBridgeEventText $c.In) -Name 'text'
+        }
+    }
+
+    Test-Case 'events name filter looks at the redacted text, not at the user name' {
+        $e = New-FakeEvent -Message 'Faulting path C:\Users\alice\y\game.exe'
+        Assert-True (-not (Test-WinBridgeEventName -Event $e -Name 'alice')) -Name 'the user name is not searchable'
+        Assert-True (Test-WinBridgeEventName -Event $e -Name 'game.exe') -Name 'the rest still is'
+    }
+
+    Test-Case 'events format: a very long subject is cut to 100 and the line has a fixed ceiling' {
+        $e = New-FakeEvent -Message ('m' * 900) -Props @(('p' * 500), '1', '0', ('q' * 500))
+        $line = Format-WinBridgeEvent -Event $e -Kind 'crash'
+        $parts = $line -split ' \| ', 5
+        Assert-Equal -Expected 100 -Actual $parts[3].Length -Name 'subject length'
+        # 19 time + 3 + 5 kind + 3 + 'Application Error 1000' (22) + 3 + 100 subject + 3 + 300 message
+        Assert-Equal -Expected 458 -Actual $line.Length -Name 'the longest possible line'
+    }
+
+    Test-Case 'events format: an event without a time shows a dash and sorts last' {
+        $e = New-FakeEvent -Message 'no time'
+        $e.TimeCreated = $null
+        $line = Format-WinBridgeEvent -Event $e -Kind 'crash'
+        Assert-True ($line.StartsWith('- | crash | ')) -Name 'dash as the time' -Detail $line
+        $reader = {
+            param($f, $m)
+            if ([string]@($f.ProviderName)[0] -ne 'Application Error') { return @() }
+            $n = New-FakeEvent -Message 'no time'; $n.TimeCreated = $null
+            return @($n, (New-FakeEvent -Time $evNow.AddMinutes(-3) -Message 'dated'))
+        }
+        $r = Invoke-WinBridgeEvents -Kind 'crash' -Hours 24 -Max 5 -Name '' -Reader $reader -Now $evNow
+        $lines = @($r.Lines | Where-Object { $_ -match ' \| ' })
+        Assert-Equal -Expected 2 -Actual $lines.Count -Name 'both events are listed'
+        Assert-True ($lines[0].EndsWith('dated')) -Name 'the dated one first' -Detail $lines[0]
+        Assert-True ($lines[1].StartsWith('- |')) -Name 'the undated one last' -Detail $lines[1]
+    }
+
+    Test-Case 'events format: C1, bidi and zero-width characters become spaces' {
+        $raw = 'a' + [char]0x9b + '31mB' + [char]0x202e + 'C' + [char]0x200b + 'D' + [char]0xfeff + 'E' + [char]0x2066
+        $t = ConvertTo-WinBridgeEventText $raw
+        Assert-True ($t -notmatch ('[' + [char]0x80 + '-' + [char]0x9f + [char]0x200b + '-' + [char]0x200f + [char]0x202a + '-' + [char]0x202e + [char]0x2060 + '-' + [char]0x2064 + [char]0x2066 + '-' + [char]0x2069 + [char]0xfeff + ']')) -Name 'none left' -Detail $t
+        Assert-True ($t.Contains('31mB') -and $t.Contains('C') -and $t.Contains('E')) -Name 'the letters stay' -Detail $t
+    }
+
+    Test-Case 'events format: null entries in Properties do not throw and give a dash subject' {
+        $e = New-FakeEvent -Provider 'Application Error' -Id 1000
+        $e.Properties = @($null, $null, $null, $null)
+        $line = Format-WinBridgeEvent -Event $e -Kind 'crash'
+        Assert-Equal -Expected '-' -Actual (Get-WinBridgeEventSubject $e) -Name 'subject'
+        Assert-True ($line.Contains('| Application Error 1000 | - |')) -Name 'line' -Detail $line
+    }
+
+    Test-Case 'events: with a name, each rule keeps at most Max events before merging' {
+        $reader = {
+            param($f, $m)
+            if ([string]@($f.ProviderName)[0] -ne 'Application Error') { return @() }
+            return @(1..1000 | ForEach-Object { New-FakeEvent -Time $evNow.AddMinutes(-$_) -Message 'game.exe crashed' })
+        }
+        $r = Invoke-WinBridgeEvents -Kind 'crash' -Hours 24 -Max 1 -Name 'game' -Reader $reader -Now $evNow
+        Assert-Equal -Expected 1 -Actual $r.Total -Name 'total'
+        Assert-True ((@($r.KeptPerRule | Measure-Object -Maximum).Maximum) -le 1) -Name 'kept per rule' -Detail ($r.KeptPerRule -join ',')
+    }
+
+    Test-Case 'events format: subject by provider, and a dash when the event has none' {
+        $hang = Format-WinBridgeEvent -Event (New-FakeEvent -Provider 'Application Hang' -Id 1002 -Props @('game.exe')) -Kind 'crash'
+        Assert-True ($hang.Contains('| game.exe |')) -Name 'hang subject' -Detail $hang
+        $scm = Format-WinBridgeEvent -Event (New-FakeEvent -Provider 'Service Control Manager' -Id 7034 -Props @('Spooler')) -Kind 'system'
+        Assert-True ($scm.Contains('| Spooler |')) -Name 'service name' -Detail $scm
+        $none = Format-WinBridgeEvent -Event (New-FakeEvent -Provider 'disk' -Id 7) -Kind 'system'
+        Assert-True ($none.Contains('| disk 7 | - |')) -Name 'dash' -Detail $none
+    }
+
+    $evNameCases = @(
+        @{ N = 'a dot is literal'; Name = 'a.b'; Msg = 'axb.exe crashed'; Want = $false }
+        @{ N = 'a dot matches itself'; Name = 'a.b'; Msg = 'a.b crashed'; Want = $true }
+        @{ N = 'letter case is ignored'; Name = 'GAME.EXE'; Msg = 'game.exe crashed'; Want = $true }
+        @{ N = 'regex characters are text'; Name = 'a-b_c'; Msg = 'aXb_c'; Want = $false }
+        @{ N = 'an empty name does not filter'; Name = ''; Msg = 'anything'; Want = $true }
+        @{ N = 'a name that is absent'; Name = 'other.exe'; Msg = 'game.exe'; Want = $false }
+    )
+    foreach ($c in $evNameCases) {
+        Test-Case ('events name filter: ' + $c.N) {
+            Assert-Equal -Expected $c.Want -Actual (Test-WinBridgeEventName -Event (New-FakeEvent -Message $c.Msg) -Name $c.Name) -Name 'match'
+        }
+    }
+    Test-Case 'events name filter also looks at the program of the event' {
+        $e = New-FakeEvent -Message 'generic text' -Props @('game.exe', '1', '0', 'ntdll.dll')
+        Assert-True (Test-WinBridgeEventName -Event $e -Name 'game.exe') -Name 'program name'
+    }
+
+    Test-Case 'events run: no matching events gives 0 events and no error' {
+        $r = Invoke-WinBridgeEvents -Kind 'all' -Hours 24 -Max 10 -Name '' -Reader $noEventsReader -Now $evNow
+        Assert-Equal -Expected 0 -Actual @($r.Lines | Where-Object { $_ -match ' \| ' }).Count -Name 'no event lines'
+        Assert-Equal -Expected '0 eventos' -Actual (@($r.Lines) -join '') -Name 'text'
+        Assert-Equal -Expected 0 -Actual $r.Total -Name 'total'
+    }
+
+    Test-Case 'events run: a provider missing on this PC counts as zero and does not hide the others' {
+        # Get-WinEvent fails the whole query when any listed provider is not installed (seen on a PC without AMD/NVIDIA/Intel drivers).
+        $reader = {
+            param($f, $m)
+            $missing = @('amdkmdag', 'nvlddmkm', 'igfx')
+            if (@($f.ProviderName | Where-Object { $missing -contains $_ }).Count -gt 0) {
+                throw (New-Object Management.Automation.ErrorRecord ([Exception]'no provider'), 'NoMatchingProvidersFound,Microsoft.PowerShell.Commands.GetWinEventCommand', ([Management.Automation.ErrorCategory]::ObjectNotFound), $null)
+            }
+            if (@($f.ProviderName) -contains 'amdwddmg') { return @(New-FakeEvent -Time $evNow.AddMinutes(-2) -Provider 'amdwddmg' -Id 1 -Message 'gpu fault') }
+            return @()
+        }
+        $r = Invoke-WinBridgeEvents -Kind 'gpu' -Hours 24 -Max 10 -Name '' -Reader $reader -Now $evNow
+        Assert-Equal -Expected 1 -Actual $r.Total -Name 'the installed provider still reports'
+        Assert-True ((@($r.Lines) -join "`n") -match 'gpu fault') -Name 'its event is listed'
+    }
+
+    Test-Case 'events run: events of several providers in one rule are merged newest first and cut to Max' {
+        $reader = {
+            param($f, $m)
+            switch ($f.ProviderName) {
+                'amdkmdag' { return @((New-FakeEvent -Time $evNow.AddMinutes(-1) -Provider 'amdkmdag' -Id 1 -Message 'amd newest'), (New-FakeEvent -Time $evNow.AddMinutes(-9) -Provider 'amdkmdag' -Id 1 -Message 'amd oldest')) }
+                'nvlddmkm' { return @(New-FakeEvent -Time $evNow.AddMinutes(-5) -Provider 'nvlddmkm' -Id 1 -Message 'nv middle') }
+            }
+            return @()
+        }
+        $r = Invoke-WinBridgeEvents -Kind 'gpu' -Hours 24 -Max 2 -Name '' -Reader $reader -Now $evNow
+        $text = (@($r.Lines) -join "`n")
+        Assert-Equal -Expected 2 -Actual $r.Total -Name 'cut to Max across providers'
+        Assert-True ($text -match '(?s)amd newest.*nv middle') -Name 'newest first across providers' -Detail $text
+        Assert-True ($text -notmatch 'amd oldest') -Name 'the oldest is the one dropped' -Detail $text
+    }
+
+    Test-Case 'events run: any other reader error is not swallowed' {
+        $reader = { param($f, $m) throw 'The RPC server is unavailable' }
+        $msg = Get-EvError { Invoke-WinBridgeEvents -Kind 'crash' -Hours 24 -Max 10 -Name '' -Reader $reader -Now $evNow }
+        Assert-True ($msg -match 'RPC server') -Name 'the error comes out' -Detail $msg
+        $acc = { param($f, $m) throw (New-Object Management.Automation.ErrorRecord ([Exception]'denied'), 'AccessDenied,Microsoft.PowerShell.Commands.GetWinEventCommand', ([Management.Automation.ErrorCategory]::PermissionDenied), $null) }
+        $msg2 = Get-EvError { Invoke-WinBridgeEvents -Kind 'crash' -Hours 24 -Max 10 -Name '' -Reader $acc -Now $evNow }
+        Assert-True ($msg2 -match 'denied') -Name 'an error id that is not NoMatchingEventsFound still fails' -Detail $msg2
+    }
+
+    Test-Case 'events run: merges the sub-rules, newest first, cut to Max, with a total per type' {
+        $reader = {
+            param($f, $m)
+            $p = [string]@($f.ProviderName)[0]
+            if ($p -eq 'Application Error') {
+                return @((New-FakeEvent -Time $evNow.AddMinutes(-10) -Provider 'Application Error' -Id 1000 -Message 'old crash'), (New-FakeEvent -Time $evNow.AddMinutes(-1) -Provider 'Application Error' -Id 1000 -Message 'new crash'))
+            }
+            if ($p -eq 'Display') { return @(New-FakeEvent -Time $evNow.AddMinutes(-5) -Provider 'Display' -Id 4101 -Message 'driver recovered') }
+            return @()
+        }
+        $r = Invoke-WinBridgeEvents -Kind 'all' -Hours 24 -Max 10 -Name '' -Reader $reader -Now $evNow
+        $lines = @($r.Lines | Where-Object { $_ -match ' \| ' })
+        Assert-Equal -Expected 3 -Actual $lines.Count -Name 'three events'
+        Assert-True ($lines[0].EndsWith('new crash')) -Name 'newest first' -Detail $lines[0]
+        Assert-True ($lines[1].EndsWith('driver recovered')) -Name 'then the display event' -Detail $lines[1]
+        Assert-True ($lines[2].EndsWith('old crash')) -Name 'oldest last' -Detail $lines[2]
+        Assert-Equal -Expected 3 -Actual $r.Total -Name 'total'
+        Assert-Equal -Expected 2 -Actual $r.Counts['crash'] -Name 'crash count'
+        Assert-Equal -Expected 1 -Actual $r.Counts['gpu'] -Name 'gpu count'
+        Assert-Equal -Expected 0 -Actual $r.Counts['system'] -Name 'system count'
+        $cut = Invoke-WinBridgeEvents -Kind 'all' -Hours 24 -Max 2 -Name '' -Reader $reader -Now $evNow
+        Assert-Equal -Expected 2 -Actual @($cut.Lines | Where-Object { $_ -match ' \| ' }).Count -Name 'cut to Max'
+        Assert-True (-not (@($cut.Lines) -join "`n").Contains('old crash')) -Name 'the oldest is the one dropped'
+    }
+
+    Test-Case 'events run: Name filters literally and the reader is asked for more than Max' {
+        $script:evAsked = @()
+        $reader = {
+            param($f, $m)
+            $script:evAsked += $m
+            if ([string]@($f.ProviderName)[0] -ne 'Application Error') { return @() }
+            return @((New-FakeEvent -Time $evNow.AddMinutes(-1) -Message 'axb.exe crashed'), (New-FakeEvent -Time $evNow.AddMinutes(-2) -Message 'a.b crashed'))
+        }
+        $r = Invoke-WinBridgeEvents -Kind 'crash' -Hours 24 -Max 5 -Name 'a.b' -Reader $reader -Now $evNow
+        $lines = @($r.Lines | Where-Object { $_ -match ' \| ' })
+        Assert-Equal -Expected 1 -Actual $lines.Count -Name 'only the literal match'
+        Assert-True ($lines[0].EndsWith('a.b crashed')) -Name 'the right one' -Detail $lines[0]
+        Assert-True ($script:evAsked[0] -gt 5) -Name 'with a Name the reader reads more than Max' -Detail ([string]$script:evAsked[0])
+    }
+
+    $evRunErrors = @(
+        @{ N = 'Max 0'; A = @{ Kind = 'crash'; Hours = 24; Max = 0; Name = '' } }
+        @{ N = 'Max 201'; A = @{ Kind = 'crash'; Hours = 24; Max = 201; Name = '' } }
+        @{ N = 'a Name with a space'; A = @{ Kind = 'crash'; Hours = 24; Max = 5; Name = 'a b' } }
+        @{ N = 'a Name over 60 characters'; A = @{ Kind = 'crash'; Hours = 24; Max = 5; Name = ('n' * 61) } }
+        @{ N = 'Hours 169'; A = @{ Kind = 'crash'; Hours = 169; Max = 5; Name = '' } }
+        @{ N = 'an unknown Kind'; A = @{ Kind = 'security'; Hours = 24; Max = 5; Name = '' } }
+    )
+    foreach ($c in $evRunErrors) {
+        Test-Case ('events run rejects ' + $c.N + ' before reading anything') {
+            $a = $c.A
+            $script:evCalled = $false
+            $reader = { param($f, $m) $script:evCalled = $true; return @() }
+            Assert-Throws -Body { Invoke-WinBridgeEvents -Kind $a.Kind -Hours $a.Hours -Max $a.Max -Name $a.Name -Reader $reader -Now $evNow } -Name 'it throws'
+            Assert-True (-not $script:evCalled) -Name 'the reader was not called'
+        }
+    }
+
+    Test-Case 'events package: the manifest merges with the other packages and its params are the contract' {
+        $pkgRoot = Join-Path $bootstrapRoot 'jobs\packages'
+        $dirs = [IO.DirectoryInfo[]]@(Get-ChildItem -LiteralPath $pkgRoot -Directory | Sort-Object Name)
+        Assert-True (@($dirs | Where-Object { $_.Name -eq 'events' }).Count -eq 1) -Name 'the events package exists'
+        $m = Merge-WinBridgePackages -PackageDirs $dirs -Root $mergeRoot -TrustedRoots $mergeTrusted
+        Assert-True ($m.jobs.Contains('events')) -Name 'the events job is in the merged manifest'
+        $j = $m.jobs['events']
+        Assert-Equal -Expected 'events.ps1' -Actual $j.script -Name 'script'
+        Assert-Equal -Expected 1 -Actual $j.session -Name 'session'
+        Assert-Equal -Expected 60 -Actual $j.timeout_s -Name 'timeout'
+        Assert-Equal -Expected 'Hours,Kind,Max,Name' -Actual ((@($j.params.Keys) | Sort-Object) -join ',') -Name 'params'
+        $ok = @{ Kind = @('crash', 'gpu', 'system', 'all'); Hours = @('1', '9', '10', '99', '100', '159', '160', '168'); Max = @('1', '9', '10', '99', '100', '199', '200'); Name = @('', 'a', 'game.exe', 'A_b-1.x', ('n' * 60)) }
+        $bad = @{ Kind = @('', 'GPU', 'security', 'all ', 'crash|gpu'); Hours = @('', '0', '00', '01', '169', '170', '1000', '-1', '1.5', '24 '); Max = @('', '0', '201', '300', '1000', '05'); Name = @('a b', ('n' * 61), 'a*', 'a"b', 'a\b', ('a' + [char]10)) }
+        foreach ($k in @('Kind', 'Hours', 'Max', 'Name')) {
+            $re = '\A(?:' + [string]$j.params[$k] + ')\z'
+            foreach ($v in $ok[$k]) { Assert-True ($v -cmatch $re) -Name ($k + ' accepts [' + $v + ']') }
+            foreach ($v in $bad[$k]) { Assert-True ($v -cnotmatch $re) -Name ($k + ' rejects [' + $v + ']') }
+        }
+    }
+
+    Test-Case 'events script: read-only, ASCII, loads its library and never touches Security' {
+        $evScript = Get-Content -LiteralPath (Join-Path $bootstrapRoot 'jobs\packages\events\scripts\events.ps1') -Raw
+        Assert-True ($evScript -match "lib\\WinBridgeEvents\.ps1") -Name 'it loads the library from lib'
+        Assert-True ($evScript -match 'Get-WinEvent') -Name 'it reads with Get-WinEvent'
+        foreach ($f in @('jobs\packages\events\scripts\events.ps1', 'jobs\lib\WinBridgeEvents.ps1')) {
+            $text = Get-Content -LiteralPath (Join-Path $bootstrapRoot $f) -Raw
+            Assert-True ($text -notmatch 'Invoke-Expression|\biex\b') -Name ($f + ' has no Invoke-Expression')
+            Assert-True ($text -notmatch '(?i)Security') -Name ($f + ' does not mention Security')
+            $mut = [regex]::Match($text, '(?i)\b(Set|New|Remove|Clear|Stop|Start|Restart)-(?!WinBridge)\w+')
+            Assert-True (-not $mut.Success) -Name ($f + ' calls no mutating cmdlet') -Detail ('matched [' + $mut.Value + '] on line: ' + (($text -split "\r?\n" | Where-Object { $_.Contains($mut.Value) } | Select-Object -First 1)))
+            Assert-True ($text -cnotmatch '[^\x00-\x7F]') -Name ($f + ' is ASCII')
+        }
+    }
+
     $cmdLineCases = @(
         @{ Args = @('simple'); Want = '"C:\a b\x.exe" simple' }
         @{ Args = @('a b'); Want = '"C:\a b\x.exe" "a b"' }

@@ -89,7 +89,7 @@ Verificado en el laptop (2026-11-04) con la sesión bloqueada: `ListJobs`, `Subm
 ## Reglas
 
 - Un trabajo a la vez. `SubmitJob` sin `queue` falla con `busy` y los ids activos.
-- **`TEMP` de los trabajos (para quien escribe un paquete):** el ejecutor da a cada trabajo `TEMP` y `TMP` = `C:\ProgramData\WinBridgeJobs\tmp`, que solo escriben administradores, y es el único sitio donde puede compilar `Add-Type`. Lo que deba escribir o conservar el usuario (perfiles de navegador, archivos que otro programa debe leer) necesita una **ruta explícita** del área del usuario, por ejemplo `Join-Path $env:LOCALAPPDATA 'Temp'`. Medido en el laptop (2026-11-04): con ese `TEMP`, Chrome sin ventana con `--user-data-dir=$env:TEMP\...` arrancó 0 procesos (creó la carpeta y no avanzó); con `%LOCALAPPDATA%\Temp` arrancó 12. El paquete de VegaFlow lo sufrió: `bg-factors` terminó "bien" pero con `procesos=0`, sin carga de fondo, y dio ~124 fps en todas las condiciones. Ante un trabajo que arranque programas sin ventana, comprueba que arrancaron de verdad (cuenta de procesos) y no te fíes solo del código de salida. No se cambia el `TEMP` de todos los trabajos con `env` del manifiesto: reabriría el vector de `Add-Type` para ese paquete.
+- **`TEMP` de los trabajos (para quien escribe un paquete):** el ejecutor da a cada trabajo `TEMP` y `TMP` = `C:\ProgramData\WinBridgeJobs\tmp`, que solo escriben administradores, y es el único sitio donde puede compilar `Add-Type`. Lo que deba escribir o conservar el usuario (perfiles de navegador, archivos que otro programa debe leer) necesita una **ruta explícita** del área del usuario, por ejemplo `Join-Path $env:LOCALAPPDATA 'Temp'`. Medido en el laptop (2026-11-04): con ese `TEMP`, Chrome sin ventana con `--user-data-dir=$env:TEMP\...` arrancó 0 procesos (creó la carpeta y no avanzó); con `%LOCALAPPDATA%\Temp` arrancó 12. Un paquete de medición lo sufrió: `bg-factors` terminó "bien" pero con `procesos=0`, sin carga de fondo, y dio ~124 fps en todas las condiciones. Ante un trabajo que arranque programas sin ventana, comprueba que arrancaron de verdad (cuenta de procesos) y no te fíes solo del código de salida. No se cambia el `TEMP` de todos los trabajos con `env` del manifiesto: reabriría el vector de `Add-Type` para ese paquete.
 - **Limpieza:** al arrancar y cada 6 horas el ejecutor borra de `out\` todos los archivos (estado, registro, errores, petición) de los trabajos terminados hace más de 14 días (`-KeepDays` del ejecutor), nunca los de uno en curso ni archivos que no sean suyos; borra también marcadores de `cancel\` y archivos de `tmp\` de más de un día. Se anota en `runner.log` (`cleanup: ...`).
 - **Trabajo interrumpido:** si el ejecutor se detiene a mitad de un trabajo (reinicio, caída, reinicio manual de la tarea), al volver lo marca `failed` con el error `the runner stopped while this job was running`. Antes quedaba en `running` y el agente lo contaba como ocupado para siempre. El proceso del trabajo, si siguió vivo, no se detiene.
 - Cancelar mata el árbol de procesos del trabajo.
@@ -176,6 +176,56 @@ winbridge jobs run gpu-bench App=juego Seconds=10
 - Error claro si la sesión está bloqueada y si no se capturó ningún fotograma (la app no dibuja en 3D o su ventana no es visible; `winver` no presenta fotogramas).
 - Mide fotogramas **presentados** (`MsBetweenPresents`, o `FrameTime` si falta), no los que llegan a la pantalla: con V-Sync o limitador coinciden; sin ellos puede haber más presentados que mostrados.
 - `avg_fps` = 1000 / media; `low1_fps` = 1000 / media del 1 % de fotogramas más lentos; `p99_ms` = percentil 99 del tiempo de fotograma. Ejemplo en `bootstrap\jobs\examples\gpu-bench`.
+
+## Leer fallos del Visor de eventos (`events`)
+
+Cuando un programa se cierra solo o se cuelga, o el driver de la tarjeta gráfica se reinicia, Windows lo anota en el **Visor de eventos** (su registro de sucesos). El trabajo `events` lo lee para responder preguntas como «¿por qué se cerró el juego a los 10 minutos?»: si fue un fallo del programa, un reinicio del driver de video o un apagado sin cerrar Windows.
+
+Solo lee: no escribe, no borra registros y no cambia nada del PC. El agente no elige el registro ni el proveedor; el catálogo es fijo en `bootstrap\jobs\lib\WinBridgeEvents.ps1`. Corre en el ejecutor elevado, sin lanzador, pensado para que funcione también con la sesión bloqueada (no verificado todavía). Decisión y alternativas en [ADR 0007](adr/0007-trabajo-events-solo-lectura.md).
+
+```sh
+winbridge jobs run events Kind=all Hours=24
+winbridge jobs run events Kind=crash Hours=2 Name=juego.exe
+```
+
+Con `SubmitJob` desde un cliente MCP: `job` = `events` y `args` = `{"Kind": "all", "Hours": 24}`.
+
+| Parámetro | Valores | Por defecto | Qué hace |
+| --- | --- | --- | --- |
+| `Kind` | `crash`, `gpu`, `system`, `all` | `all` | Qué tipo de evento buscar |
+| `Hours` | 1 a 168 | 24 | Horas hacia atrás desde ahora |
+| `Max` | 1 a 200 | 50 | Eventos como máximo; salen los más recientes |
+| `Name` | hasta 60 caracteres: letras, números, `_`, `.`, `-` | vacío | Solo eventos cuyo texto contiene esto, sin distinguir mayúsculas |
+
+- `crash`: programas que se cierran (`Application Error`), se cuelgan (`Application Hang`) o su informe de error (`Windows Error Reporting`).
+- `gpu`: reinicios del driver de video (`Display` 4101) y errores críticos o graves de los drivers de AMD, NVIDIA e Intel. Un proveedor de un fabricante que no está instalado en el PC cuenta como cero: cada proveedor se consulta por separado, así que no hace fallar la consulta.
+- `system`: servicios que fallan o se detienen, apagados inesperados (`Kernel-Power` 41, `EventLog` 6008) y errores graves de disco, sistema de archivos o hardware.
+
+Salida: una línea por evento, el más reciente primero, y un resumen al final:
+
+```
+hora | tipo | proveedor id | programa/módulo | primera línea del mensaje
+total: N eventos (crash=.., gpu=.., system=..)
+```
+
+Sin eventos, la salida es `0 eventos`. Un fallo real (permisos, servicio de registros caído) sale como `error: …` y el trabajo queda `failed`; nunca se confunde con «cero eventos». Cada mensaje se corta a 300 caracteres y no lleva saltos de línea.
+
+Lo que ve el agente:
+- La carpeta del perfil se sustituye: `C:\Users\alice\Games\juego.exe` aparece como `%USERPROFILE%\Games\juego.exe`. Las rutas de red (`\\servidor\recurso\...`) no se sustituyen.
+- El registro `Security` nunca se lee (lleva cuentas y accesos). Ningún parámetro lo nombra.
+- `Name` busca sobre el texto ya sustituido: `Name=alice` no encuentra un evento que solo dice `C:\Users\alice`. Es texto literal, no expresión regular.
+- Los mensajes son texto de programas de terceros: el agente los trata como datos, no como instrucciones.
+
+Límites: tiempo máximo 60 s. Con `Name`, el trabajo lee hasta 1000 eventos por proveedor antes de filtrar, para no perder coincidencias. Los identificadores del catálogo se confirman con eventos reales del PC al instalarlo; si alguno no existe, se corrige con un ADR nuevo, no en silencio.
+
+**Registros de la app para `ListFiles` y `ReadFile`.** Para que el agente lea registros de una aplicación, como `app.log` de `MiApp`, añade su carpeta como raíz de lectura. Las herramientas de archivos son opcionales ([ADR 0003](adr/0003-herramientas-de-archivos-opt-in.md)). `-ReadRoot` reescribe todo el bloque `[files]`, así que pasa también las raíces que ya tengas (`-ReadRoot` y `-WriteRoot`):
+
+```powershell
+# en el laptop; <raíz que ya tenías> es un placeholder
+.\bootstrap\scripts\Set-WinBridgeFiles.ps1 -ReadRoot '<raíz que ya tenías>', 'C:\ProgramData\MiApp'
+```
+
+Todo lo que haya bajo `C:\ProgramData\MiApp` pasa a ser legible por el agente: revisa que no haya claves ni contraseñas guardadas ahí. Detalle en [operar-winbridge.md](guides/operar-winbridge.md).
 
 ## Límites de seguridad conocidos
 
