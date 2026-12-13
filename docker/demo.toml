@@ -1,0 +1,19 @@
+# Demo configuration for the container image. It exists so an MCP client or a registry can start the agent and list
+# its tools. The container has no Windows desktop: the desktop tools answer "unsupported" there. Mount your own file
+# over /etc/winbridge/config.toml to change it.
+
+[server]
+host = "0.0.0.0"
+port = 8090
+
+[security]
+# Loopback and the private ranges container networks use. Narrow this when you run the image anywhere shared.
+ip_allowlist = ["127.0.0.1", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+
+[tools]
+enable = ["Snapshot", "Click", "Type", "Move", "Scroll", "Shortcut", "FocusWindow", "Wait", "GetSystemInfo"]
+
+[files]
+# Read-only, so ListFiles and ReadFile have something to show. Jobs and the Gateway are left out: their runner and
+# child servers live on the Windows PC.
+read_roots = ["/srv/winbridge/files"]
