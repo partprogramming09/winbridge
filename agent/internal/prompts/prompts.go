@@ -19,26 +19,39 @@ type Options struct {
 	FileRoots []string
 }
 
-// Register adds the prompts supported by the current host configuration and returns their sorted names.
-func Register(s *mcp.Server, o Options) []string {
+// Names lists the prompts supported by the current host configuration, sorted, without registering them.
+func Names(o Options) []string {
 	var names []string
 
-	registerUICheck(s, o)
 	names = append(names, "ui-check")
 
 	if o.Jobs != nil {
 		if list, err := o.Jobs.List(); err == nil && len(list) > 0 {
-			registerRemoteBuild(s, o)
 			names = append(names, "remote-build")
 		}
 	}
 
 	if o.Files != nil {
-		registerLogDebug(s, o)
 		names = append(names, "log-debug")
 	}
 
 	sort.Strings(names)
+	return names
+}
+
+// Register adds the prompts supported by the current host configuration and returns their sorted names.
+func Register(s *mcp.Server, o Options) []string {
+	names := Names(o)
+	for _, name := range names {
+		switch name {
+		case "ui-check":
+			registerUICheck(s, o)
+		case "remote-build":
+			registerRemoteBuild(s, o)
+		case "log-debug":
+			registerLogDebug(s, o)
+		}
+	}
 	return names
 }
 
