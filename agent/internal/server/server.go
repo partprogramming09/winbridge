@@ -52,30 +52,31 @@ func instructions(o Options) string {
 		builtin[name] = true
 	}
 	var parts []string
-	locked := false
+	var unlockedOK []string
 	if builtin["Diagnose"] {
 		parts = append(parts, "Diagnose (agent health and logs; use it instead of screenshots to check the agent)")
-		locked = true
+		unlockedOK = append(unlockedOK, "Diagnose")
 	}
 	if builtin[tools.JobToolNames[0]] {
 		parts = append(parts, "Jobs (ListJobs, SubmitJob, JobStatus, WaitJob, CancelJob)")
-		locked = true
+		unlockedOK = append(unlockedOK, "Jobs")
 	}
 	if builtin[tools.FileToolNames[0]] {
 		parts = append(parts, "Files (read/write inside configured roots)")
-		locked = true
+		unlockedOK = append(unlockedOK, "Files")
 	}
 	if builtin["Processes"] {
 		parts = append(parts, "Processes (running process list)")
-		locked = true
+		unlockedOK = append(unlockedOK, "Processes")
 	}
 	if builtin[tools.GatewayToolNames[0]] {
 		parts = append(parts, "Gateway (ListServers, ServerTools, CallServerTool for allow-listed child MCP servers)")
 	}
 	if len(parts) > 0 {
 		b.WriteString(" Also enabled: " + strings.Join(parts, "; ") + ".")
-		if locked {
-			b.WriteString(" These work while the session is locked.")
+		// Gateway is left out: its child servers may need the desktop, so it is not promised to work while locked.
+		if len(unlockedOK) > 0 {
+			b.WriteString(" " + strings.Join(unlockedOK, ", ") + " work while the session is locked.")
 		}
 	}
 

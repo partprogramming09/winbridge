@@ -31,6 +31,8 @@ func TestInstructionsNameOnlyRegisteredFeatures(t *testing.T) {
 	every.Files = store
 	every.Procs = func() ([]procs.Process, error) { return nil, nil }
 	every.Gateway = &fakeGateway{}
+	gatewayOnly := base
+	gatewayOnly.Gateway = &fakeGateway{}
 
 	cases := []struct {
 		name     string
@@ -45,9 +47,17 @@ func TestInstructionsNameOnlyRegisteredFeatures(t *testing.T) {
 			wantNone: []string{"Diagnose", "WaitJob", "Processes", "Gateway", "remote-build", "log-debug", "Also enabled:"},
 		},
 		{
-			name:    "every optional tool is named with its prompts",
-			opts:    every,
-			wantAll: []string{"Diagnose", "WaitJob", "Processes", "Gateway", "remote-build", "log-debug", "Files", "Also enabled:", "These work while the session is locked."},
+			name: "every optional tool is named with its prompts",
+			opts: every,
+			wantAll: []string{"Diagnose", "WaitJob", "Processes", "Gateway", "remote-build", "log-debug", "Files", "Also enabled:",
+				"Diagnose, Jobs, Files, Processes work while the session is locked."},
+		},
+		{
+			// Gateway's child servers may need the desktop, so a Gateway-only host promises nothing about the lock.
+			name:     "gateway alone is not said to work while locked",
+			opts:     gatewayOnly,
+			wantAll:  []string{"Gateway (ListServers"},
+			wantNone: []string{"work while the session is locked"},
 		},
 	}
 
