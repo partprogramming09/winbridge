@@ -148,20 +148,6 @@ clients may ask you to confirm them. `Snapshot`, `Wait`, `GetSystemInfo` and `Di
 `Files`, `Jobs` and `Gateway` tools appear only when the PC owner enables them in the agent's configuration, each limited to
 the folders, jobs or child servers listed there.
 
-**Trying the tool list without Windows.** The `Dockerfile` builds the agent for Linux with a demo configuration
-(`docker/demo.toml`). It lets an MCP client or a registry connect and list the tools; the desktop tools answer that they
-run only on Windows.
-
-```sh
-docker build -t winbridge-agent .
-export WINREMOTE_AUTH_KEY="$(openssl rand -hex 32)"
-docker run --rm -p 8090:8090 -e WINREMOTE_AUTH_KEY winbridge-agent
-```
-
-The client connects to `http://localhost:8090/mcp` (streamable HTTP) with the header
-`Authorization: Bearer $WINREMOTE_AUTH_KEY`. The image runs outside the strict profile: it listens on every interface
-and allows the private address ranges, so use it only to try the tools, never to reach a real PC.
-
 ### Learn more
 
 - [SECURITY.md](SECURITY.md): reporting, the full list of risks and known limits.
