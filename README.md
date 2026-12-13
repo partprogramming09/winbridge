@@ -154,10 +154,13 @@ run only on Windows.
 
 ```sh
 docker build -t winbridge-agent .
-docker run --rm -p 8090:8090 -e WINREMOTE_AUTH_KEY="$(openssl rand -hex 32)" winbridge-agent
+export WINREMOTE_AUTH_KEY="$(openssl rand -hex 32)"
+docker run --rm -p 8090:8090 -e WINREMOTE_AUTH_KEY winbridge-agent
 ```
 
-The client connects to `http://localhost:8090/mcp` (streamable HTTP) with the header `Authorization: Bearer <key>`.
+The client connects to `http://localhost:8090/mcp` (streamable HTTP) with the header
+`Authorization: Bearer $WINREMOTE_AUTH_KEY`. The image runs outside the strict profile: it listens on every interface
+and allows the private address ranges, so use it only to try the tools, never to reach a real PC.
 
 ### Learn more
 
