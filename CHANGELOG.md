@@ -254,7 +254,7 @@ First WinBridge release: a fork of winremote-mcp 0.4.24 with a strict profile, r
 - Resolved runtime failure reported in issue #29:
   `AttributeError: 'FastMCP' object has no attribute '_tool_manager'`.
 
-## [0.3.0] - 2026-02-08
+## winremote-mcp 0.3.0 - 2026-02-08
 
 ### Added
 
@@ -270,7 +270,7 @@ First WinBridge release: a fork of winremote-mcp 0.4.24 with a strict profile, r
 - **Screen Recording**: `ScreenRecord(duration, fps, region)` captures screen activity as animated GIF. Default 3s at 5fps, max 10s. Returns base64 GIF in ImageContent.
 - **Annotated Snapshot**: `AnnotatedSnapshot(max_elements)` takes a screenshot and overlays numbered red labels on interactive UI elements. Helps AI agents visually identify click targets.
 
-## [0.2.0] - 2025-02-08
+## winremote-mcp 0.2.0 - 2025-02-08
 
 ### Added
 
@@ -286,8 +286,9 @@ First WinBridge release: a fork of winremote-mcp 0.4.24 with a strict profile, r
 - Transport options: stdio (default) and streamable-http
 - Better pywin32 error reporting with explicit messages
 
-[0.3.0]: https://github.com/dddabtc/winremote-mcp/releases/tag/v0.3.0
-[0.2.0]: https://github.com/dddabtc/winremote-mcp/releases/tag/v0.2.0
+[0.3.0]: https://github.com/partprogramming09/winbridge/releases/tag/winbridge-v0.3.0
+[0.2.0]: https://github.com/partprogramming09/winbridge/releases/tag/winbridge-v0.2.0
+[0.1.0]: https://github.com/partprogramming09/winbridge/releases/tag/v0.1.0
 
 [0.4.9]: https://github.com/dddabtc/winremote-mcp/releases/tag/v0.4.9
 [0.4.8]: https://github.com/dddabtc/winremote-mcp/releases/tag/v0.4.8
