@@ -83,6 +83,12 @@ foreach ($name in @($merged.scripts.Keys)) {
 foreach ($j in @($merged.jobs.Values)) {
     if ((Get-FileHash (Join-Path $Root "scripts\$($j.script)") -Algorithm SHA256).Hash -ne $j.sha256) { throw "script $($j.script) changed while it was being installed; nothing more was done." }
 }
+# A script a package no longer ships (or a job now left out) must not stay in a folder the runner trusts.
+$onDisk = @(Get-ChildItem -LiteralPath (Join-Path $Root 'scripts') -Filter '*.ps1' -File | ForEach-Object { $_.Name })
+foreach ($stale in @(Get-WinBridgeStaleScripts -Existing $onDisk -Wanted @($merged.scripts.Keys))) {
+    try { Remove-Item -LiteralPath (Join-Path $Root "scripts\$stale") -Force -ErrorAction Stop }
+    catch { Write-Warning "could not remove the old script $stale (in use?); the next -Update tries again" }
+}
 New-Item -ItemType Directory -Force -Path (Join-Path $Root 'lib') | Out-Null
 # Same rule as the scripts: read the bytes once, write those bytes, and check the copy against their hash.
 $sha = [Security.Cryptography.SHA256]::Create()

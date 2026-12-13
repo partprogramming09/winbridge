@@ -85,7 +85,7 @@ def _parse_lock() -> dict[str, dict[str, object]]:
 
 
 def test_version_and_upstream_contract():
-    assert __version__ == "0.3.1"
+    assert __version__ == "0.3.2"
     assert UPSTREAM_BASE == "0.4.24"
     assert PROFILE_NAME == "winbridge"
     assert set(WINBRIDGE_PROFILE) == EXPECTED_TOOLS
@@ -145,7 +145,7 @@ def test_fastmcp_stays_below_version_4():
     assert "fastmcp>=3.2.0,<4" in constraints
     pyproject = tomllib.loads(_read(REPO_ROOT / "pyproject.toml"))
     assert pyproject["project"]["name"] == "winbridge-mcp"
-    assert pyproject["project"]["version"] == "0.3.1"
+    assert pyproject["project"]["version"] == "0.3.2"
     fastmcp = [dep for dep in pyproject["project"]["dependencies"] if dep.startswith("fastmcp")]
     assert fastmcp == ["fastmcp>=3.2.0,<4"]
     assert pyproject["project"]["scripts"] == {"winbridge-mcp": "winremote.__main__:cli"}

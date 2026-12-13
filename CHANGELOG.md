@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-13
+
+### Fixed
+
+- The job runner starts every job script with `-NonInteractive`: a script that asks for console input now gets an error
+  at once instead of waiting until its time limit.
+- `app-run` says "the process exited before showing a window: a launcher may have opened the app in another process" when
+  the process ends without a window, instead of the "no window" warning that looked like a failure. The `pid=`, `window=`
+  and `exited=` lines do not change.
+- The jobs installer no longer copies the script of a job left out by `requires`, and `-Update` deletes the `.ps1` files in
+  `scripts\` that no package ships any more. A file that is in use is reported and removed on the next `-Update`.
+
+### Changed
+
+- Eight more writable folders under `C:\Windows` need a `sha256` for an executable in the jobs manifest:
+  `Registration\CRMLog`, `System32\FxsTmp`, `System32\com\dmp`, `System32\Microsoft\Crypto\RSA\MachineKeys`,
+  `System32\Tasks_Migrated`, `System32\AppLocker`, `SysWOW64\FxsTmp` and `SysWOW64\com\dmp`. A manifest that passes today
+  with an `.exe` in one of them will be rejected until it gets its `sha256`. The same goes for a path written with an 8.3
+  short name (a `~` in it, such as `APPLOC~1`) or through `C:\Windows\Sysnative`, which could name those folders without
+  matching their long names.
+
 ## [0.3.1] - 2026-12-13
 
 ### Changed
@@ -301,6 +322,7 @@ First WinBridge release: a fork of winremote-mcp 0.4.24 with a strict profile, r
 - Transport options: stdio (default) and streamable-http
 - Better pywin32 error reporting with explicit messages
 
+[0.3.2]: https://github.com/partprogramming09/winbridge/releases/tag/winbridge-v0.3.2
 [0.3.1]: https://github.com/partprogramming09/winbridge/releases/tag/winbridge-v0.3.1
 [0.3.0]: https://github.com/partprogramming09/winbridge/releases/tag/winbridge-v0.3.0
 [0.2.0]: https://github.com/partprogramming09/winbridge/releases/tag/winbridge-v0.2.0

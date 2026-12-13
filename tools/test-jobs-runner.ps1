@@ -35,6 +35,7 @@ $jobs = [ordered]@{
     envjob  = New-JobScript 'envjob.ps1' 'Write-Output "env=$env:WB_TEST_ENV"' @{} 20 1
     swapenv = New-JobScript 'swapenv.ps1' '$p = Join-Path (Split-Path -Parent $PSScriptRoot) "manifest.json"; $m = Get-Content $p -Raw | ConvertFrom-Json; $m.env = [pscustomobject]@{}; [IO.File]::WriteAllText($p, ($m | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding $false)); Write-Output "swapped"' @{} 20 1
     envafter = New-JobScript 'envafter.ps1' 'Write-Output "after=[$env:WB_TEST_ENV]"' @{} 20 1
+    ask     = New-JobScript 'ask.ps1' '$ErrorActionPreference = "Stop"; Read-Host "name" | Out-Null; Write-Output "answered"' @{} 60 1
     tamper  = New-JobScript 'tamper.ps1' 'exit 0' @{} 20 1
 }
 [ordered]@{ jobs = $jobs; env = [ordered]@{ WB_TEST_ENV = 'from-manifest' } } | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $root 'manifest.json') -Encoding UTF8
@@ -177,6 +178,15 @@ Expect 'the runner ends after the cancel' ($proc.WaitForExit(30000))
 Expect 'a running job becomes cancelled' ((Get-State 'k-running').state -eq 'cancelled')
 Start-Sleep -Seconds 1
 Expect 'the cancelled job left no powershell child' (@(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*longer.ps1*' }).Count -eq 0)
+
+# A script that waits for console input must fail at once (-NonInteractive), not hold the runner until its timeout.
+Send-Job 'm-ask' 'ask' @{}
+$clock = [Diagnostics.Stopwatch]::StartNew()
+& powershell -NoProfile -ExecutionPolicy Bypass -File $runner -Root $root -Once
+$clock.Stop()
+$ask = Get-State 'm-ask'
+Write-Host ('ask job: state={0} exit={1} seconds={2:N1}' -f $ask.state, $ask.exit_code, $clock.Elapsed.TotalSeconds)
+Expect 'a job that asks for input fails in under 15 s' ($ask.state -eq 'failed' -and $clock.Elapsed.TotalSeconds -lt 15)
 
 Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue
 if ($failures.Count -gt 0) { Write-Host ("{0} check(s) failed" -f $failures.Count); exit 1 }

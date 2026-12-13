@@ -12,16 +12,28 @@ function Test-WinBridgeUnder {
 
 # Folders under a trusted root that a standard user (or the agent) can write to: a file there proves nothing, so it
 # needs a sha256 like any other. A deny list cannot be complete; it covers the well-known ones.
-$script:WinBridgeWritableUnderTrusted = @('Temp', 'Tasks', 'tracing', 'Debug', 'System32\Tasks', 'System32\spool', 'SysWOW64\Tasks', 'inbox', 'cancel')
+$script:WinBridgeWritableUnderTrusted = @('Temp', 'Tasks', 'tracing', 'Debug', 'System32\Tasks', 'System32\spool', 'SysWOW64\Tasks', 'inbox', 'cancel',
+    'Registration\CRMLog', 'System32\FxsTmp', 'System32\com\dmp', 'System32\Microsoft\Crypto\RSA\MachineKeys', 'System32\Tasks_Migrated',
+    'System32\AppLocker', 'SysWOW64\FxsTmp', 'SysWOW64\com\dmp', 'Sysnative')
 
 function Test-WinBridgeTrusted {
     param([string]$Path, [string[]]$TrustedRoots)
     if (-not (Test-WinBridgeUnder -Path $Path -Roots $TrustedRoots)) { return $false }
+    # An 8.3 short name (APPLOC~1) reaches a writable folder without matching its long name in the list below.
+    if ($Path.Contains('~')) { return $false }
     foreach ($t in @($TrustedRoots | Where-Object { $_ })) {
         $writable = @($script:WinBridgeWritableUnderTrusted | ForEach-Object { $t.TrimEnd('\') + '\' + $_ })
         if (Test-WinBridgeUnder -Path $Path -Roots $writable) { return $false }
     }
     return $true
+}
+
+# Names of the .ps1 files in the installed scripts folder that no package ships any more. Pure: the caller does the deleting.
+function Get-WinBridgeStaleScripts {
+    param([string[]]$Existing, [string[]]$Wanted)
+    $keep = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($w in @($Wanted | Where-Object { $_ })) { [void]$keep.Add($w) }
+    return @($Existing | Where-Object { $_ -and $_.EndsWith('.ps1', [StringComparison]::OrdinalIgnoreCase) -and -not $keep.Contains($_) })
 }
 
 # Returns the normalized path, or $null when it is not a plain local path with a drive letter.
@@ -167,7 +179,12 @@ function Merge-WinBridgePackages {
     # A gated job is offered only when its registry exists, whichever package defines it.
     foreach ($name in @($gated.Keys)) {
         $has = if ($gated[$name] -ceq 'projects') { $projects.Count -gt 0 } else { $tools.Contains('presentmon') }
-        if (-not $has) { $jobs.Remove($name) }
+        if (-not $has) {
+            $gone = [string]$jobs[$name].script
+            $jobs.Remove($name)
+            # The script of a left-out job is not installed, unless a job that stays shares it.
+            if (-not @($jobs.Values | Where-Object { [string]$_.script -eq $gone })) { $scripts.Remove($gone) }
+        }
     }
     return [ordered]@{ jobs = $jobs; apps = $apps; env = $envVars; projects = $projects; tools = $tools; scripts = $scripts }
 }
