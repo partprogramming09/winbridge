@@ -91,7 +91,7 @@ func registerJobs(s *mcp.Server, e *Env) {
 		})
 	}
 	idSchema := func(extra map[string]any) map[string]any {
-		props := map[string]any{"id": map[string]any{"type": "string", "description": "Job id from SubmitJob."}}
+		props := map[string]any{"id": map[string]any{"type": "string", "description": "Job id returned by SubmitJob (also listed under active by ListJobs)."}}
 		for k, v := range extra {
 			props[k] = v
 		}
@@ -103,7 +103,7 @@ func registerJobs(s *mcp.Server, e *Env) {
 		"apps":   map[string]any{"type": "array", "description": "Allowed applications for app-run."},
 	})
 	add("ListJobs", "List jobs",
-		"List the jobs the runner allows, with each parameter's regex, the time limit in seconds and the session (1 desktop, 0 service), the jobs now queued or running, and the applications the app-run job may start (use SubmitJob job=app-run with App and optional AppArgs).",
+		"List the jobs the owner allows on the Windows PC, with each parameter's regex, the time limit in seconds and the session (1 desktop, 0 service), the jobs now queued or running, and the applications the app-run job may start (use SubmitJob job=app-run with App and optional AppArgs). Read-only and safe to repeat; works while the session is locked. Call it before SubmitJob: only these jobs and parameters are accepted.",
 		true, object(nil, map[string]any{}), listJobsOutput,
 		func(ctx context.Context, a Args) (any, error) {
 			if err := only(a); err != nil {
@@ -130,11 +130,11 @@ func registerJobs(s *mcp.Server, e *Env) {
 			return map[string]any{"jobs": list, "active": busy, "apps": apps}, err
 		})
 	add("SubmitJob", "Submit job",
-		"Start an allowed job on the laptop and return its id. Parameters are values for the job's named parameters (see ListJobs), never a command line. If another job is queued or running the call fails with busy and the ids, unless queue is true. Use WaitJob or JobStatus afterwards.",
+		"Start an allowed job on the Windows PC, such as a build or a test run, and return its id with state queued. Use it for work that takes long or needs no screen; works while the session is locked. Parameters are values for the job's named parameters (see ListJobs), never a command line. Not idempotent: each call starts a new run. If another job is queued or running the call fails with busy and the ids, unless queue is true. Follow it with WaitJob or JobStatus; stop it with CancelJob.",
 		false, object([]string{"job"}, map[string]any{
 			"job":   map[string]any{"type": "string", "description": "Job name from ListJobs."},
-			"args":  map[string]any{"type": "object", "description": "Values for the job's parameters, by name."},
-			"queue": map[string]any{"type": "boolean", "description": "Queue behind the active job instead of failing with busy (default false)."},
+			"args":  map[string]any{"type": "object", "description": "Values for the job's named parameters, for example {\"Config\": \"Release\"}; each must match the regex ListJobs shows. Omit for a job without parameters."},
+			"queue": map[string]any{"type": "boolean", "description": "true queues the job behind the active one; false (default) fails with busy while another job is queued or running."},
 		}), nil,
 		func(ctx context.Context, a Args) (any, error) {
 			if err := only(a, "job", "args", "queue"); err != nil {
@@ -171,10 +171,10 @@ func registerJobs(s *mcp.Server, e *Env) {
 		},
 	}
 	add("JobStatus", "Job status",
-		"State of one job (queued, running, done, failed, timeout, rejected, cancelled), exit code, error and a slice of its log. Read a long log in parts: pass next_offset from the previous answer as offset. The result links winbridge://jobs/<id>/log, the tail of stdout; stderr is in the Stderr field.",
+		"Return at once the state of one job (queued, running, done, failed, timeout, rejected, cancelled), exit code, error and a slice of its log, as JSON and structured content. Read-only and safe to repeat. Read a long log in parts: pass next_offset from the previous answer as offset. To block until the job ends, use WaitJob instead of calling this in a loop. The result links winbridge://jobs/<id>/log, the tail of stdout; stderr is in the Stderr field.",
 		true, idSchema(map[string]any{
-			"offset": map[string]any{"type": "integer", "description": "Byte offset in the log (default 0)."},
-			"limit":  map[string]any{"type": "integer", "description": "Bytes to return, up to 40000 (default 8000)."},
+			"offset": map[string]any{"type": "integer", "description": "Byte offset in the log to start from (default 0); pass the previous next_offset to continue."},
+			"limit":  map[string]any{"type": "integer", "description": "Most log bytes to return, up to 40000 (default 8000)."},
 		}), jobStatusOutput,
 		func(ctx context.Context, a Args) (any, error) {
 			if err := only(a, "id", "offset", "limit"); err != nil {
@@ -195,9 +195,9 @@ func registerJobs(s *mcp.Server, e *Env) {
 			return e.Jobs.Status(id, int64(offset), limit)
 		})
 	add("WaitJob", "Wait for job",
-		"Wait up to timeout_s seconds (default 60, at most 120) for a job to end. Returns its final state, or running with the id if it is still going: call again. Same fields as JobStatus. The result links winbridge://jobs/<id>/log, the tail of stdout; stderr is in the Stderr field.",
+		"Block until a job ends or timeout_s passes, then return the same fields as JobStatus (log from offset 0). If the state is still queued or running, call WaitJob again. Read-only: waiting changes nothing, and a cancelled wait leaves the job running. The result links winbridge://jobs/<id>/log, the tail of stdout; stderr is in the Stderr field.",
 		true, idSchema(map[string]any{
-			"timeout_s": map[string]any{"type": "integer", "description": "Seconds to wait, 1 to 120 (default 60)."},
+			"timeout_s": map[string]any{"type": "integer", "description": "Most seconds to wait, 1 to 120 (default 60)."},
 		}), nil,
 		func(ctx context.Context, a Args) (any, error) {
 			if err := only(a, "id", "timeout_s"); err != nil {
@@ -220,7 +220,7 @@ func registerJobs(s *mcp.Server, e *Env) {
 			return e.Jobs.Status(id, 0, 0)
 		})
 	add("CancelJob", "Cancel job",
-		"Ask the runner to stop a queued or running job and everything it started. The state becomes cancelled; check it with JobStatus.",
+		"Stop a queued or running job and every process it started; its partial work is not undone. Repeating it on the same id changes nothing more. The state becomes cancelled; confirm it with JobStatus. To wait for a normal end instead, use WaitJob.",
 		false, idSchema(nil), nil,
 		func(ctx context.Context, a Args) (any, error) {
 			if err := only(a, "id"); err != nil {
