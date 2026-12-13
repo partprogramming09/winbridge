@@ -128,6 +128,40 @@ Your MCP client connects to `http://<pc-tailscale-address>:8091/mcp` with the he
 
 </details>
 
+### Using WinBridge with agents
+
+An agent that follows this order wastes fewer screenshots and clicks less often in the wrong place:
+
+1. **Check the agent first.** Call `Diagnose` before any screenshot. It says whether the agent is healthy, whether the
+   session is locked and what the logs show, as text instead of an image. `GetSystemInfo` gives the PC's basics.
+2. **Look before acting.** Call `Snapshot` before `Click`. It returns the screen, the open windows and the elements with
+   their coordinates; click on the coordinates it reports, never on guessed ones.
+3. **Bring the right window forward.** Call `FocusWindow` with the window's title, then `Click`, `Type` or `Shortcut`.
+4. **Confirm the effect.** `Click`, `Type` and `Shortcut` take `waitMs` and `snapshot`: ask for a snapshot after the
+   action instead of calling `Snapshot` again. Use `Wait` when the program needs time.
+5. **Stop on a lock.** Input tools fail while the session is locked; `Snapshot` shows the lock screen and says so.
+   WinBridge cannot unlock the PC: ask the person at the PC.
+
+`Click`, `Type`, `Move` and `Shortcut` are marked destructive, because they act on whatever program has focus; MCP
+clients may ask you to confirm them. `Snapshot`, `Wait`, `GetSystemInfo` and `Diagnose` only read.
+
+`Files`, `Jobs` and `Gateway` tools appear only when the PC owner enables them in the agent's configuration, each limited to
+the folders, jobs or child servers listed there.
+
+**Trying the tool list without Windows.** The `Dockerfile` builds the agent for Linux with a demo configuration
+(`docker/demo.toml`). It lets an MCP client or a registry connect and list the tools; the desktop tools answer that they
+run only on Windows.
+
+```sh
+docker build -t winbridge-agent .
+export WINREMOTE_AUTH_KEY="$(openssl rand -hex 32)"
+docker run --rm -p 8090:8090 -e WINREMOTE_AUTH_KEY winbridge-agent
+```
+
+The client connects to `http://localhost:8090/mcp` (streamable HTTP) with the header
+`Authorization: Bearer $WINREMOTE_AUTH_KEY`. The image runs outside the strict profile: it listens on every interface
+and allows the private address ranges, so use it only to try the tools, never to reach a real PC.
+
 ### Learn more
 
 - [SECURITY.md](SECURITY.md): reporting, the full list of risks and known limits.

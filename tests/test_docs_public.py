@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 from pathlib import Path
@@ -59,8 +60,20 @@ def test_community_files_exist_and_issue_form_blocks_security_reports():
 
 
 def test_no_upstream_leftovers_and_changelog_has_a_winbridge_entry():
-    for name in ("Dockerfile", "glama.json", "mkdocs.yml", "README.zh-CN.md"):
+    for name in ("mkdocs.yml", "README.zh-CN.md"):
         assert not (REPO_ROOT / name).exists(), name
+    # The upstream Dockerfile and glama.json described the Python server; the ones kept now are WinBridge's own.
+    dockerfile = re.sub(r"\\\s*\n", " ", _read(REPO_ROOT / "Dockerfile"))  # join continued lines
+    assert "./cmd/winbridge-agent" in dockerfile and not re.search(r"\bpip\b", dockerfile, re.I)
+    # The key is passed at run time, never baked into the image through ENV or ARG, whatever the case or spacing.
+    assert not re.search(r"^\s*(env|arg)\b.*\bWINREMOTE_AUTH_KEY\b", dockerfile, re.I | re.M)
+    demo = _read(REPO_ROOT / "docker" / "demo.toml")
+    assert "WINREMOTE_AUTH_KEY" not in demo.upper()
+    assert not re.search(r"^\s*[\w.-]*(key|token|secret|password)\s*=", demo, re.I | re.M)
+    assert json.loads(_read(REPO_ROOT / "glama.json")) == {
+        "$schema": "https://glama.ai/mcp/schemas/server.json",
+        "maintainers": ["partprogramming09"],
+    }
     changelog = _read(REPO_ROOT / "CHANGELOG.md")
     first_entry = next(
         line for line in changelog.splitlines() if line.startswith("## ") and not line.startswith("## [Unreleased]")
