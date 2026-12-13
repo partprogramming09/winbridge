@@ -85,7 +85,7 @@ def _parse_lock() -> dict[str, dict[str, object]]:
 
 
 def test_version_and_upstream_contract():
-    assert __version__ == "0.2.0"
+    assert __version__ == "0.3.0"
     assert UPSTREAM_BASE == "0.4.24"
     assert PROFILE_NAME == "winbridge"
     assert set(WINBRIDGE_PROFILE) == EXPECTED_TOOLS
@@ -145,7 +145,7 @@ def test_fastmcp_stays_below_version_4():
     assert "fastmcp>=3.2.0,<4" in constraints
     pyproject = tomllib.loads(_read(REPO_ROOT / "pyproject.toml"))
     assert pyproject["project"]["name"] == "winbridge-mcp"
-    assert pyproject["project"]["version"] == "0.2.0"
+    assert pyproject["project"]["version"] == "0.3.0"
     fastmcp = [dep for dep in pyproject["project"]["dependencies"] if dep.startswith("fastmcp")]
     assert fastmcp == ["fastmcp>=3.2.0,<4"]
     assert pyproject["project"]["scripts"] == {"winbridge-mcp": "winremote.__main__:cli"}
@@ -430,7 +430,7 @@ def test_jobs_installer_pins_the_runner_hash():
     assert "ReadAllBytes" in installer and "WriteAllBytes" in installer
     # The bytes that were hashed are the bytes that get written: no second read of runner.ps1 after the check.
     assert "[IO.File]::WriteAllBytes((Join-Path $Root 'runner.ps1'), $runnerBytes)" in installer
-    assert installer.count("ReadAllBytes") == 1
+    assert len(re.findall(r"ReadAllBytes\([^\n]*runner\.ps1", installer)) == 1
     assert not re.search(r"Copy-Item[^\n]*runner\.ps1", installer)
     assert "[ValidatePattern('^[A-Fa-f0-9]{64}$')][string]$RunnerSha256" in installer
     update = _read(BOOTSTRAP / "scripts" / "Update-WinBridgeGo.ps1")
@@ -502,3 +502,12 @@ def test_files_setter_validates_roots_and_checks_with_the_agent():
     assert "Assert-WinBridgeLocalConfig" in setter
     assert "Set-WinBridgeConsoleQuiet" in setter
     assert all(ord(c) < 128 for c in setter), "PowerShell 5.1 reads a file without BOM badly: keep it ASCII"
+
+
+def test_gpu_bench_writes_its_capture_in_the_users_temp():
+    # The runner's TEMP is admin-only; the unelevated PresentMon wrote no CSV there (measured on the host, 2026-12-12).
+    script = _read(BOOTSTRAP / "jobs" / "packages" / "gpu-bench" / "scripts" / "gpu-bench.ps1")
+    assert not re.search(r"\$env:(TEMP|TMP)\b", script)
+    # The elevated runner never deletes recursively in a folder the user writes: the user's own rd does it.
+    assert not re.search(r"Remove-Item[^\n]*\$work", script)
+    assert "Test-WinBridgeUserTemp -Path $userTemp" in script

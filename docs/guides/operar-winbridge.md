@@ -156,7 +156,7 @@ Build the Go agent first (see the README), then pass it with `--go-agent`; this 
 
 ```sh
 uv run python tools/build_bundle.py --go-agent dist-go/winbridge-agent.exe --ssh-public-key-file ~/.ssh/id_ed25519.pub
-uv run python tools/build_bundle.py --verify dist/winbridge-0.2.0-bundle.zip
+uv run python tools/build_bundle.py --verify dist/winbridge-0.3.0-bundle.zip
 ```
 
 Without `--go-agent` the build packs the Python server instead, which needs Windows x64 and CPython 3.12 and has weaker
@@ -271,7 +271,7 @@ All paths below are under `%LOCALAPPDATA%\winbridge` unless noted.
 | Allowlist | `bin\Manage-WinBridgeClients.ps1 -Action list` |
 | Add client | `bin\Manage-WinBridgeClients.ps1 -Action add -Client 100.64.0.2` |
 | Tailnet-wide client rule | `bin\Manage-WinBridgeClients.ps1 -Action tailnet` |
-| Update | `bin\Update-WinBridge.ps1 -WheelPath <wheel> -Sha256 <sha> -ExpectedVersion 0.2.0` |
+| Update | `bin\Update-WinBridge.ps1 -WheelPath <wheel> -Sha256 <sha> -ExpectedVersion 0.3.0` |
 | Remove | elevated `bin\Remove-WinBridge.ps1 -Purge -RemoveFirewall` |
 
 Daily operations do not require elevation. Removal needs elevation for the
@@ -357,7 +357,9 @@ because it carries the matching dependency lock and wheelhouse.
 
 ## Publish a version
 
-Set the date of the new version in `CHANGELOG.md` first, then tag `main` once its CI is green:
+Set the date of the new version in `CHANGELOG.md` and write its release notes in `docs/releases/MAJOR.MINOR.PATCH.md`
+first: one opening line in parentheses, then `### Added`, `### Changed` or `### Fixed` as needed, and `### Proof` with a
+`Not checked:` line. Then tag `main` once its CI is green:
 
 ```sh
 git tag -a winbridge-vMAJOR.MINOR.PATCH -m "WinBridge MAJOR.MINOR.PATCH"
@@ -365,9 +367,10 @@ git push origin winbridge-vMAJOR.MINOR.PATCH
 ```
 
 The tag triggers `.github/workflows/release.yml`, which builds and publishes `winbridge-agent-windows-amd64.exe`,
-`winbridge-darwin-arm64`, `winbridge-darwin-amd64` and `SHA256SUMS`, with a provenance attestation. The workflow rejects
-a tag that is not `winbridge-vMAJOR.MINOR.PATCH`; plain `v*` tags belong to the upstream `winremote-mcp` history (its
-`v0.2.0` already exists). To check a release, see [Get the binaries](#get-the-binaries). Why the public
+`winbridge-darwin-arm64`, `winbridge-darwin-amd64` and `SHA256SUMS`, with a provenance attestation, and uses the notes
+file as the release text. The workflow rejects a tag with no notes file and a tag that is not
+`winbridge-vMAJOR.MINOR.PATCH`; plain `v*` tags belong to the upstream `winremote-mcp` history (its `v0.2.0` already
+exists). To check a release, see [Get the binaries](#get-the-binaries). Why the public
 repository has a single commit: [ADR 0002](../adr/0002-repositorio-publico-de-un-commit.md).
 
 ## Removal and revocation
@@ -431,7 +434,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\check-ps1.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\test-bootstrap.ps1
 pwsh -NoProfile -File tools\check-ps1.ps1
 python tools\build_bundle.py --allow-no-ssh-key
-python tools\build_bundle.py --verify dist\winbridge-0.2.0-bundle.zip
+python tools\build_bundle.py --verify dist\winbridge-0.3.0-bundle.zip
 ```
 
 The PowerShell contract tests use a throwaway `LOCALAPPDATA` and never touch

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 from pathlib import Path
@@ -59,13 +60,19 @@ def test_community_files_exist_and_issue_form_blocks_security_reports():
 
 
 def test_no_upstream_leftovers_and_changelog_has_a_winbridge_entry():
-    for name in ("Dockerfile", "glama.json", "mkdocs.yml", "README.zh-CN.md"):
+    # The image built the agent outside the strict profile (ADR 0001), so neither it nor its demo config is kept.
+    for name in ("Dockerfile", ".dockerignore", "docker", "mkdocs.yml", "README.zh-CN.md"):
         assert not (REPO_ROOT / name).exists(), name
+    assert "docker" not in _read(REPO_ROOT / ".github" / "dependabot.yml")
+    assert json.loads(_read(REPO_ROOT / "glama.json")) == {
+        "$schema": "https://glama.ai/mcp/schemas/server.json",
+        "maintainers": ["partprogramming09"],
+    }
     changelog = _read(REPO_ROOT / "CHANGELOG.md")
     first_entry = next(
         line for line in changelog.splitlines() if line.startswith("## ") and not line.startswith("## [Unreleased]")
     )
-    assert first_entry.startswith("## [0.2.0]"), first_entry
+    assert first_entry.startswith("## [0.3.0]"), first_entry
     assert "## Upstream history (winremote-mcp, up to 0.4.24)" in changelog
 
 

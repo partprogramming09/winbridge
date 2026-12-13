@@ -22,10 +22,10 @@ func registerProcesses(s *mcp.Server, e *Env) {
 	s.AddTool(&mcp.Tool{
 		Name: "Processes",
 		Description: "List the running processes (pid, parent pid, name, Windows session, executable path when readable), " +
-			"sorted by pid. Pass name to keep only processes whose name contains it (case-insensitive). Read-only.",
+			"sorted by pid, as JSON; omitted says how many were left out by limit. Pass name to keep only processes whose name contains it (case-insensitive). Read-only and safe to repeat; works while the session is locked. Use it to check whether a program is running before a Snapshot; it cannot start or stop processes.",
 		InputSchema: object(nil, map[string]any{
-			"name":  map[string]any{"type": "string", "description": "Part of the process name, for example notepad."},
-			"limit": map[string]any{"type": "integer", "description": "Most processes to return, 1 to 500 (default 50)."},
+			"name":  map[string]any{"type": "string", "description": "Part of the process name, case-insensitive, for example notepad. Empty lists all processes."},
+			"limit": map[string]any{"type": "integer", "description": "Most processes to return, 1 to 500 (default 50); omitted in the answer counts the rest."},
 		}),
 		Annotations: &mcp.ToolAnnotations{Title: "Processes", ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &no, DestructiveHint: boolPtr(false)},
 	}, func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {

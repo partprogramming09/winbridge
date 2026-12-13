@@ -26,7 +26,7 @@ func registerFiles(s *mcp.Server, e *Env) {
 	add := func(name, title, desc string, schema map[string]any, readOnly bool, run func(a Args) (any, error)) {
 		s.AddTool(&mcp.Tool{
 			Name: name, Description: desc, InputSchema: schema,
-			Annotations: &mcp.ToolAnnotations{Title: title, ReadOnlyHint: readOnly, OpenWorldHint: &no, DestructiveHint: boolPtr(!readOnly)},
+			Annotations: &mcp.ToolAnnotations{Title: title, ReadOnlyHint: readOnly, IdempotentHint: readOnly, OpenWorldHint: &no, DestructiveHint: boolPtr(!readOnly)},
 		}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			a, err := parseArgs(req.Params.Arguments)
 			if err == nil {
@@ -41,9 +41,9 @@ func registerFiles(s *mcp.Server, e *Env) {
 			return text(name+" error: "+err.Error(), true), nil
 		})
 	}
-	pathProp := map[string]any{"type": "string", "description": "Absolute path inside a folder the owner allowed."}
+	pathProp := map[string]any{"type": "string", "description": "Absolute Windows path, for example C:\\data\\report.csv, inside a folder the owner listed in [files]; any other path is refused."}
 	add("ListFiles", "List files",
-		"List a folder (name, kind, size, modified time; at most 500 entries, sorted by name). Only folders the owner allowed in [files] are reachable; any other path is refused.",
+		"List one folder on the Windows PC as JSON: entries with name, dir, size and modified time (UTC), sorted by name, at most 500, and truncated when there were more. Read-only and safe to repeat; works while the session is locked. Use it to find a file before ReadFile; it does not recurse into subfolders. Only folders the owner allowed in [files] are reachable; any other path is refused.",
 		object([]string{"path"}, map[string]any{"path": pathProp}),
 		true, func(a Args) (any, error) {
 			if err := only(a, "path"); err != nil {
@@ -60,12 +60,12 @@ func registerFiles(s *mcp.Server, e *Env) {
 			return map[string]any{"entries": entries, "truncated": truncated}, nil
 		})
 	add("ReadFile", "Read file",
-		"Read a file as UTF-8 text, or as base64 with encoding=base64 for binary files. Returns at most the owner's limit (256 KiB by default) from offset, or the last tail_bytes bytes; truncated says there is more. Only folders the owner allowed in [files] are reachable.",
+		"Read a file on the Windows PC without the screen: JSON with data, encoding, size (of the whole file) and truncated. Returns at most the owner's limit (256 KiB by default) from offset, or the last tail_bytes bytes; when truncated is true, call again with a larger offset. Read-only and safe to repeat; works while the session is locked. Prefer it to opening the file on screen. Only folders the owner allowed in [files] are reachable.",
 		object([]string{"path"}, map[string]any{
 			"path":       pathProp,
-			"encoding":   map[string]any{"type": "string", "enum": []string{"utf8", "base64"}, "description": "utf8 (default) or base64."},
-			"offset":     map[string]any{"type": "integer", "description": "Byte offset to start from (default 0); cannot be combined with tail_bytes."},
-			"tail_bytes": map[string]any{"type": "integer", "description": "Read the last N bytes of the file; cannot be combined with offset."},
+			"encoding":   map[string]any{"type": "string", "enum": []string{"utf8", "base64"}, "description": "utf8 (default) returns text; base64 returns the raw bytes encoded, for images, PDFs and other binary files."},
+			"offset":     map[string]any{"type": "integer", "description": "Byte offset to start reading from (default 0), to read a large file in parts; cannot be combined with tail_bytes."},
+			"tail_bytes": map[string]any{"type": "integer", "description": "Read only the last N bytes, for example the end of a log; must be positive, capped at 262144 (256 KiB); cannot be combined with offset."},
 		}),
 		true, func(a Args) (any, error) {
 			if err := only(a, "path", "encoding", "offset", "tail_bytes"); err != nil {
@@ -122,12 +122,12 @@ func registerFiles(s *mcp.Server, e *Env) {
 			return e.Files.Read(path, enc, int64(offset))
 		})
 	add("WriteFile", "Write file",
-		"Write a data file (UTF-8 text, or base64 with encoding=base64) inside a write folder the owner allowed in [files]. Never replaces an existing file unless overwrite=true. Only data extensions are accepted (txt, md, json, csv, log, xml, yaml, yml, toml, ini, html, png, jpg, pdf): no scripts or executables. The parent folder must already exist. Folders that are read-only, and any other path, are refused.",
+		"Create or replace a data file on the Windows PC (UTF-8 text, or base64 with encoding=base64) inside a write folder the owner allowed in [files]. Never replaces an existing file unless overwrite=true, so a repeated call fails instead of writing twice; with overwrite=true the old content is lost. Only data extensions are accepted (txt, md, json, csv, log, xml, yaml, yml, toml, ini, html, png, jpg, pdf): no scripts or executables. The parent folder must already exist. Folders that are read-only, and any other path, are refused. Works while the session is locked; to read back, use ReadFile.",
 		object([]string{"path", "content"}, map[string]any{
 			"path":      pathProp,
-			"content":   map[string]any{"type": "string", "description": "The file content: UTF-8 text, or base64 when encoding=base64."},
-			"encoding":  map[string]any{"type": "string", "enum": []string{"utf8", "base64"}, "description": "utf8 (default) or base64."},
-			"overwrite": map[string]any{"type": "boolean", "description": "Replace the file if it exists (default false)."},
+			"content":   map[string]any{"type": "string", "description": "The whole file content: UTF-8 text, or base64-encoded bytes when encoding=base64."},
+			"encoding":  map[string]any{"type": "string", "enum": []string{"utf8", "base64"}, "description": "How content is given: utf8 (default) for text, base64 for binary files such as png, jpg or pdf."},
+			"overwrite": map[string]any{"type": "boolean", "description": "Replace the file if it already exists (default false: an existing file makes the call fail)."},
 		}),
 		false, func(a Args) (any, error) {
 			if err := only(a, "path", "content", "encoding", "overwrite"); err != nil {

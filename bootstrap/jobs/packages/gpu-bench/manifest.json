@@ -1,0 +1,12 @@
+{
+  "jobs": {
+    "gpu-bench": {
+      "script": "gpu-bench.ps1",
+      "timeout_s": 240,
+      "session": 1,
+      "requires": "tools.presentmon",
+      "description": "Measure the frame rate of an app from the apps registry with PresentMon for a few seconds, unelevated, and return frames, average FPS, 1 percent low FPS and p99 frame time as JSON",
+      "params": { "App": "^[A-Za-z0-9_-]{1,40}$", "Seconds": "^([5-9]|[1-9][0-9]|1[01][0-9]|120)$" }
+    }
+  }
+}

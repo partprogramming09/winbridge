@@ -82,6 +82,8 @@ type spec struct {
 	schema       map[string]any
 	outputSchema map[string]any
 	readOnly     bool
+	idempotent   bool // repeating the call with the same arguments changes nothing more; read-only tools are always idempotent
+	destructive  bool // the call may trigger irreversible effects in other applications, such as sending input to them
 	serialized   bool
 	run          handler
 }
@@ -180,9 +182,9 @@ func Register(s *mcp.Server, e *Env, enabled []string) {
 			Annotations: &mcp.ToolAnnotations{
 				Title:           sp.title,
 				ReadOnlyHint:    sp.readOnly,
-				IdempotentHint:  sp.readOnly,
+				IdempotentHint:  sp.readOnly || sp.idempotent,
 				OpenWorldHint:   &no,
-				DestructiveHint: boolPtr(false),
+				DestructiveHint: boolPtr(sp.destructive),
 			},
 		}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			return call(ctx, e, sp, req.Params.Arguments), nil
@@ -237,10 +239,11 @@ func Register(s *mcp.Server, e *Env, enabled []string) {
 func diagnoseSpec() spec {
 	return spec{
 		name: "Diagnose", title: "Diagnose", readOnly: true, run: diagnose,
-		description: "Read-only health report of this WinBridge agent: version, SHA-256 of its executable, process id, " +
-			"uptime, memory, whether the Windows session is locked, the result of the last install, and the last log lines " +
-			"of the supervisor and the server (secrets are removed). Use it instead of a screenshot to check the machine.",
-		schema: object(nil, map[string]any{"log_lines": intProp("Log lines per file, 0 to 200 (default 20).")}),
+		description: "Read-only health report of this WinBridge agent, as JSON text and structured content: version, SHA-256 of its executable, " +
+			"process id, uptime, memory, whether the Windows session is locked, the result of the last install, and the last log lines " +
+			"of the supervisor and the server (secrets are removed). Call it first when a tool fails or the agent seems wrong, " +
+			"instead of a screenshot: it costs no image and works while the session is locked. For CPU, disk and network use GetSystemInfo.",
+		schema: object(nil, map[string]any{"log_lines": intProp("Log lines to return from each log file, 0 to 200 (default 20).")}),
 		outputSchema: map[string]any{
 			"type":                 "object",
 			"additionalProperties": true,
@@ -294,9 +297,12 @@ func needInput(e *Env) error {
 func runTaskSpec(names []string) spec {
 	return spec{
 		name: "RunTask", title: "Run task", serialized: true, run: runTask,
-		description: "Run one pre-approved task by name. Allowed tasks: " + strings.Join(names, ", ") + ".",
+		description: "Run one script the owner pre-approved, by name, and return its output (the first 16 KiB). " +
+			"Each script is pinned by SHA-256 and takes no arguments, so it does exactly what the owner reviewed; it may still change the PC, " +
+			"so do not repeat it without a reason. Fails if the script changed, exits with an error or runs past 60 seconds. " +
+			"For longer work with parameters and a log, use SubmitJob when it exists. Allowed tasks: " + strings.Join(names, ", ") + ".",
 		schema: object([]string{"name"}, map[string]any{
-			"name": map[string]any{"type": "string", "enum": names, "description": "Task name."},
+			"name": map[string]any{"type": "string", "enum": names, "description": "Name of the pre-approved task to run, one of the listed values."},
 		}),
 	}
 }
@@ -376,89 +382,125 @@ var (
 	allowedBt = map[string]bool{"left": true, "right": true, "middle": true}
 )
 
+// Parameter descriptions shared by the tools that accept a pause and a screenshot after acting (see withAfter).
+const (
+	waitMsDesc   = "Milliseconds to wait after the action before answering, 0 to 10000 (default 0). Use it instead of a separate Wait call."
+	snapshotDesc = "If true, append a Snapshot (image, windows and elements) taken after waitMs, saving a separate Snapshot call (default false)."
+	lockedNote   = " Fails with an error, and sends nothing, while the Windows session is locked or an administrator window is in front."
+)
+
 // specs lists the tools in the profile's order.
 func specs() []spec {
 	return []spec{
 		{
 			name: "Snapshot", title: "Snapshot", readOnly: true, run: snapshot,
-			description: "Capture desktop screenshot, window list, and interactive UI elements.",
+			description: "Look at the Windows desktop: a JPEG screenshot, the visible windows as '[handle] title (WxH at x,y)', " +
+				"and up to 50 interactive elements of the foreground window as '[index] label — center (x,y)', plus the system language. " +
+				"Call it before Click, Type or Scroll to get real coordinates, and after them to see the result. Read-only and safe to repeat. " +
+				"While the session is locked it still answers: it says 'Session: LOCKED', the image shows the lock screen and the window list is stale. " +
+				"Do not use it to check whether the agent is healthy (use Diagnose) or only for the lock state (GetSystemInfo is cheaper); " +
+				"set use_vision=false when the text lists are enough, to save tokens.",
 			schema: object(nil, map[string]any{
-				"use_vision": boolProp("Include screenshot image (default True)."),
-				"quality":    intProp("JPEG quality 1-100 (default 75). Lower = smaller."),
-				"max_width":  intProp("Max image width in pixels. 0=native resolution (default). Set to e.g. 1920 to downscale."),
-				"monitor":    intProp("Monitor to capture. 0=all monitors (default), 1/2/3=specific monitor."),
-				"region":     strProp("Capture only this area, as 'x,y,width,height' in screen pixels. Empty=whole capture area."),
+				"use_vision": boolProp("Include the screenshot image (default true). false returns only the text: windows, elements and language."),
+				"quality":    intProp("JPEG quality, 1 to 100 (default 75). Lower values give smaller images."),
+				"max_width":  intProp("Largest image width in pixels; wider captures are scaled down, so image pixels then differ from screen coordinates. 0 keeps the native resolution (default); 1280 or 1920 saves tokens."),
+				"monitor":    intProp("Monitor to capture: 0 for all monitors (default), 1, 2, 3... for one."),
+				"region":     strProp("Capture only this rectangle, as 'x,y,width,height' in screen pixels, for example '0,0,800,600'. Empty captures the whole monitor selection."),
 			}),
 		},
 		{
-			name: "Click", title: "Click", serialized: true, run: withAfter(click),
-			description: "Mouse click at screen coordinates. Fails if the Windows session is locked.",
+			name: "Click", title: "Click", serialized: true, destructive: true, run: withAfter(click),
+			description: "Press a mouse button at a screen point, double-click, or only hover. The click reaches whatever is under the point, " +
+				"so it can trigger any action of that application. Take a Snapshot first and use the center (x,y) it reports. " +
+				"Not idempotent: repeating it clicks again. Returns 'Clicked left at (x,y)', 'Double-clicked ...' or 'Hovered at (x,y)'." + lockedNote +
+				" To type into a field use Type with x,y; to drag use Move with drag=true.",
 			schema: object([]string{"x", "y"}, map[string]any{
-				"x": intProp("X coordinate."), "y": intProp("Y coordinate."),
-				"button":   strProp("'left', 'right', or 'middle'."),
-				"action":   strProp("'click', 'double', or 'hover'."),
-				"waitMs":   intProp("Milliseconds to wait after the action, 0 to 10000 (default 0)."),
-				"snapshot": boolProp("Include a Snapshot of the screen in this response (default false)."),
+				"x":        intProp("Horizontal screen coordinate in pixels, as Snapshot's window and element lists report it."),
+				"y":        intProp("Vertical screen coordinate in pixels, as Snapshot's window and element lists report it."),
+				"button":   strProp("Mouse button: 'left' (default), 'right' (context menu) or 'middle'."),
+				"action":   strProp("'click' (default), 'double' for a double-click, or 'hover' to move the pointer there without pressing."),
+				"waitMs":   intProp(waitMsDesc),
+				"snapshot": boolProp(snapshotDesc),
 			}),
 		},
 		{
-			name: "Type", title: "Type", serialized: true, run: withAfter(typeText),
-			description: "Type text, optionally at specific coordinates. Fails if the Windows session is locked. Applications process input a moment after this returns: wait a second before reading the screen.",
+			name: "Type", title: "Type", serialized: true, destructive: true, run: withAfter(typeText),
+			description: "Type text into the focused field, or first left-click at x,y to focus a field. Use it for words and sentences; " +
+				"for key combinations such as ctrl+s or a lone Tab, use Shortcut. Not idempotent: repeating it types the text again unless clear=true. " +
+				"Applications handle input a moment after this returns, so pass waitMs (about 1000) before reading the screen. " +
+				"Returns 'Typed N chars'." + lockedNote,
 			schema: object([]string{"text"}, map[string]any{
-				"text": strProp("Text to type."),
-				"x":    intProp("X coordinate (0 = current position)."), "y": intProp("Y coordinate (0 = current position)."),
-				"clear":       boolProp("Clear existing content first (Ctrl+A, Delete)."),
-				"method":      strProp("'paste' (default): paste through the clipboard, exact for any character, the previous clipboard text is restored. 'keys': one paced input event per character, for fields that block pasting."),
-				"press_enter": boolProp("Press Enter after typing."),
-				"waitMs":      intProp("Milliseconds to wait after the action, 0 to 10000 (default 0)."),
-				"snapshot":    boolProp("Include a Snapshot of the screen in this response (default false)."),
+				"text":        strProp("Text to type, up to 100000 characters. Any Unicode character works with method=paste."),
+				"x":           intProp("Screen X to left-click before typing. 0 with y=0 (default) types where the focus already is."),
+				"y":           intProp("Screen Y to left-click before typing. 0 with x=0 (default) types where the focus already is."),
+				"clear":       boolProp("Select all (Ctrl+A) and delete the current content before typing (default false)."),
+				"method":      strProp("'paste' (default): paste through the clipboard, exact for any character; the previous clipboard text is restored. 'keys': one paced key event per character, for fields that block pasting."),
+				"press_enter": boolProp("Press Enter after typing, for example to submit a search (default false)."),
+				"waitMs":      intProp(waitMsDesc),
+				"snapshot":    boolProp(snapshotDesc),
 			}),
 		},
 		{
-			name: "Move", title: "Move", serialized: true, run: move,
-			description: "Move mouse or drag to position.",
+			name: "Move", title: "Move", serialized: true, destructive: true, run: move,
+			description: "Move the mouse pointer to a screen point, or drag with the left button held from a start point to it " +
+				"(drag=true), for example to move a file, resize a window or select text. A drag can move or drop things in other applications. " +
+				"To press a button use Click; to only show a tooltip, Click with action=hover is enough. Returns 'Moved to (x,y)' or 'Dragged to (x,y)'." + lockedNote,
 			schema: object([]string{"x", "y"}, map[string]any{
-				"x": intProp("Target X."), "y": intProp("Target Y."),
-				"drag":    boolProp("If true, drag from start position to target."),
-				"start_x": intProp("Drag start X."), "start_y": intProp("Drag start Y."),
-				"duration": numProp("Movement duration in seconds."),
+				"x":        intProp("Target horizontal screen coordinate in pixels."),
+				"y":        intProp("Target vertical screen coordinate in pixels."),
+				"drag":     boolProp("If true, hold the left button from (start_x,start_y) to (x,y) and release (default false)."),
+				"start_x":  intProp("Drag start X. When start_x and start_y are both 0 (default) the drag starts at the current pointer position."),
+				"start_y":  intProp("Drag start Y. When start_x and start_y are both 0 (default) the drag starts at the current pointer position."),
+				"duration": numProp("Seconds the movement takes, 0 to 30 (default 0.3). Slower drags help applications that need to see the motion."),
 			}),
 		},
 		{
 			name: "Scroll", title: "Scroll", serialized: true, run: scroll,
-			description: "Scroll at a position. The amount is the raw wheel value: 120 is one notch, so use hundreds or thousands to move a page.",
+			description: "Turn the mouse wheel over a point to scroll a list, page or document. Use it to bring content into view before a Snapshot; " +
+				"for keyboard paging use Shortcut with pagedown. Not idempotent: each call scrolls further. Returns 'Scrolled N vertically' or 'horizontally'." + lockedNote,
 			schema: object([]string{"amount"}, map[string]any{
-				"amount": intProp("Raw wheel units (120 = one notch); positive=up/right, negative=down/left."),
-				"x":      intProp("X coordinate (0 = current)."), "y": intProp("Y coordinate (0 = current)."),
-				"horizontal": boolProp("Horizontal scroll instead of vertical."),
+				"amount":     intProp("Raw wheel units: 120 is one notch, about three lines; use hundreds or thousands to move a page. Positive scrolls up or right, negative down or left."),
+				"x":          intProp("Screen X to move the pointer to first. 0 with y=0 (default) scrolls where the pointer is."),
+				"y":          intProp("Screen Y to move the pointer to first. 0 with x=0 (default) scrolls where the pointer is."),
+				"horizontal": boolProp("Scroll horizontally instead of vertically (default false)."),
 			}),
 		},
 		{
-			name: "Shortcut", title: "Shortcut", serialized: true, run: withAfter(shortcut),
-			description: "Execute keyboard shortcut. Fails if the Windows session is locked or the key name is unknown.",
+			name: "Shortcut", title: "Shortcut", serialized: true, destructive: true, run: withAfter(shortcut),
+			description: "Press a key or key combination in the foreground window, such as ctrl+s, alt+tab, win+e, enter or pagedown. " +
+				"Shortcuts act on the application (ctrl+w closes, alt+f4 quits), so check the foreground window with Snapshot first. " +
+				"For text use Type; to switch windows reliably use FocusWindow. Not idempotent. Returns 'Executed shortcut: <keys>'. " +
+				"Fails if a key name is unknown." + lockedNote,
 			schema: object([]string{"keys"}, map[string]any{
-				"keys":     strProp("Shortcut string, e.g. 'ctrl+c', 'alt+tab', 'win+e'."),
-				"waitMs":   intProp("Milliseconds to wait after the action, 0 to 10000 (default 0)."),
-				"snapshot": boolProp("Include a Snapshot of the screen in this response (default false)."),
+				"keys":     strProp("Keys joined with '+', case-insensitive, for example 'ctrl+c', 'ctrl+shift+esc', 'alt+tab', 'win+r', 'f5', 'enter'."),
+				"waitMs":   intProp(waitMsDesc),
+				"snapshot": boolProp(snapshotDesc),
 			}),
 		},
 		{
-			name: "FocusWindow", title: "FocusWindow", serialized: true, run: focusWindow,
-			description: "Bring a window to the foreground.",
+			name: "FocusWindow", title: "FocusWindow", serialized: true, idempotent: true, run: focusWindow,
+			description: "Bring a window to the foreground, by its handle from Snapshot or by the closest title. Use it before Type or Shortcut " +
+				"so input goes to the right window, and to move away from an administrator window that blocks input. " +
+				"Returns 'Focused window handle=H title=...'. When no title matches well enough it answers 'No window matching ...' " +
+				"(not an error) and nothing changes; Windows may also refuse, which answers 'Failed to focus: ...'. Fails while the session is locked.",
 			schema: object(nil, map[string]any{
-				"title":  strProp("Window title (fuzzy matched)."),
-				"handle": intProp("Window handle (exact)."),
+				"title":  strProp("Part of the window title, matched loosely (the best match needs a score of 50 out of 100). Ignored when handle is given."),
+				"handle": intProp("Exact window handle, the number in brackets in Snapshot's window list. Wins over title."),
 			}),
 		},
 		{
 			name: "Wait", title: "Wait", readOnly: true, run: wait,
-			description: "Pause for the given seconds (max 300). To wait after Click, Type or Shortcut, pass waitMs (and snapshot) to that tool instead.",
-			schema:      object(nil, map[string]any{"seconds": numProp("Seconds to wait.")}),
+			description: "Pause, for example while an application starts or a download finishes, then answer 'Waited Ns'. Changes nothing. " +
+				"To pause after Click, Type or Shortcut, pass waitMs (and snapshot) to that tool instead, which saves a call. " +
+				"For a job, use WaitJob.",
+			schema: object(nil, map[string]any{"seconds": numProp("Seconds to wait, 0 to 300, fractions allowed (default 1).")}),
 		},
 		{
 			name: "GetSystemInfo", title: "GetSystemInfo", readOnly: true, run: systemInfo,
-			description: "Get system information: CPU, memory, disk, network, uptime, and whether the session is locked.",
-			schema:      object(nil, map[string]any{}),
+			description: "Read the Windows PC's CPU, memory, disk, network and uptime, and whether the session is locked, as text and as " +
+				"structured content (summary, session.locked). The cheapest way to learn the lock state before input tools; it works while locked. " +
+				"For the agent's own version and logs use Diagnose; for running programs use Processes.",
+			schema: object(nil, map[string]any{}),
 			outputSchema: object([]string{"summary", "session"}, map[string]any{
 				"summary": strProp("Formatted system summary (CPU, memory, disk, network, uptime)."),
 				"session": object([]string{"locked", "state", "desktop"}, map[string]any{

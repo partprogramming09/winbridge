@@ -65,7 +65,7 @@ The full list of risks and limits is in [SECURITY.md](SECURITY.md).
 
 ### Is it ready to use?
 
-It is an early version (0.2.0). The update of an existing installation has been tested; a first install on a brand-new
+It is an early version (0.3.0). The update of an existing installation has been tested; a first install on a brand-new
 Windows PC has not been tested end to end yet. Expect to need some technical help for the setup.
 
 ### Setting it up (for technical readers)
@@ -86,7 +86,7 @@ Windows PC has not been tested end to end yet. Expect to need some technical hel
 
    ```sh
    (cd agent && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 \
-     go build -ldflags "-X main.version=0.2.0" -o ../dist-go/winbridge-agent.exe ./cmd/winbridge-agent)
+     go build -ldflags "-X main.version=0.3.0" -o ../dist-go/winbridge-agent.exe ./cmd/winbridge-agent)
    uv run python tools/build_bundle.py --go-agent dist-go/winbridge-agent.exe \
      --ssh-public-key-file ~/.ssh/id_ed25519.pub
    ```
@@ -109,7 +109,7 @@ Windows PC has not been tested end to end yet. Expect to need some technical hel
 2. **Install on the PC.** Copy the ZIP, check its SHA-256, extract the whole ZIP, open an elevated Windows PowerShell in that
    folder and run `powershell -NoProfile -ExecutionPolicy Bypass -File .\bootstrap.ps1`. Log in to Tailscale with the PC
    owner's account if asked. Details and options: [docs/guides/operar-winbridge.md](docs/guides/operar-winbridge.md).
-3. **Build the client** (Mac): `(cd cli && go build -ldflags "-X main.version=0.2.0" -o ~/.local/bin/winbridge .)`.
+3. **Build the client** (Mac): `(cd cli && go build -ldflags "-X main.version=0.3.0" -o ~/.local/bin/winbridge .)`.
 4. **Register the PC and pair** (Mac): use the PC's Tailscale address and this Mac's Tailscale address.
 
    ```sh
@@ -121,12 +121,32 @@ Windows PC has not been tested end to end yet. Expect to need some technical hel
 
    `adopt` creates a 64-character key, stores it in the Keychain and sends it to the PC over SSH standard input.
    `status` should print `ok`, the version, `strict` and `9 tools`. Run `doctor` after every change and read its warnings.
-5. **Update later** with a new bundle: `winbridge update mypc --bundle winbridge-0.2.0-bundle.zip`. If the new agent does not answer
+5. **Update later** with a new bundle: `winbridge update mypc --bundle winbridge-0.3.0-bundle.zip`. If the new agent does not answer
    `/health`, the previous executable is put back (only the executable; see the operating guide).
 
 Your MCP client connects to `http://<pc-tailscale-address>:8091/mcp` with the header `Authorization: Bearer <key>`.
 
 </details>
+
+### Using WinBridge with agents
+
+An agent that follows this order wastes fewer screenshots and clicks less often in the wrong place:
+
+1. **Check the agent first.** Call `Diagnose` before any screenshot. It says whether the agent is healthy, whether the
+   session is locked and what the logs show, as text instead of an image. `GetSystemInfo` gives the PC's basics.
+2. **Look before acting.** Call `Snapshot` before `Click`. It returns the screen, the open windows and the elements with
+   their coordinates; click on the coordinates it reports, never on guessed ones.
+3. **Bring the right window forward.** Call `FocusWindow` with the window's title, then `Click`, `Type` or `Shortcut`.
+4. **Confirm the effect.** `Click`, `Type` and `Shortcut` take `waitMs` and `snapshot`: ask for a snapshot after the
+   action instead of calling `Snapshot` again. Use `Wait` when the program needs time.
+5. **Stop on a lock.** Input tools fail while the session is locked; `Snapshot` shows the lock screen and says so.
+   WinBridge cannot unlock the PC: ask the person at the PC.
+
+`Click`, `Type`, `Move` and `Shortcut` are marked destructive, because they act on whatever program has focus; MCP
+clients may ask you to confirm them. `Snapshot`, `Wait`, `GetSystemInfo` and `Diagnose` only read.
+
+`Files`, `Jobs` and `Gateway` tools appear only when the PC owner enables them in the agent's configuration, each limited to
+the folders, jobs or child servers listed there.
 
 ### Learn more
 
@@ -198,14 +218,14 @@ La lista completa de riesgos y límites está en [SECURITY.md](SECURITY.md).
 
 ### ¿Está listo para usarse?
 
-Es una versión temprana (0.2.0). Se ha probado la actualización de una instalación que ya existía; una primera instalación
+Es una versión temprana (0.3.0). Se ha probado la actualización de una instalación que ya existía; una primera instalación
 en un PC con Windows nuevo aún no se ha probado de principio a fin. Cuenta con necesitar ayuda técnica para instalarlo.
 
 ### Instalación (para personas técnicas)
 
 Los pasos y las órdenes están en la sección plegable *Setting it up* de la parte en inglés (compilar el agente y el paquete,
 instalar en el PC con `bootstrap.ps1`, compilar el cliente, `winbridge hosts add`, `winbridge adopt`, `winbridge status`,
-`winbridge doctor`). Para actualizar: `winbridge update mypc --bundle winbridge-0.2.0-bundle.zip`. Tu cliente MCP se conecta a
+`winbridge doctor`). Para actualizar: `winbridge update mypc --bundle winbridge-0.3.0-bundle.zip`. Tu cliente MCP se conecta a
 `http://<dirección-tailscale-del-pc>:8091/mcp` con la cabecera `Authorization: Bearer <clave>`.
 
 ### Más información
