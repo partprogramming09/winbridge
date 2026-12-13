@@ -468,8 +468,12 @@ func specs() []spec {
 		},
 		{
 			name: "Scroll", title: "Scroll", serialized: true, run: scroll,
-			description: "Turn the mouse wheel over a point to scroll a list, page or document. Use it to bring content into view before a Snapshot; " +
-				"for keyboard paging use Shortcut with pagedown. Not idempotent: each call scrolls further. Returns 'Scrolled N vertically' or 'horizontally'." + lockedNote,
+			description: "Turn the mouse wheel to bring part of a list, page or document into view. Aim x,y at the pane that should move: " +
+				"Windows usually sends the wheel to whatever is under the pointer, even when another window has the focus, so a sidebar " +
+				"or nested list under the point scrolls instead of the main page. amount goes out as one wheel event, so send the whole " +
+				"distance in one call; for about a screen try 360 to 600 and adjust. Scroll takes no waitMs or snapshot: call Snapshot " +
+				"afterwards to see what came into view. For keyboard paging in the focused window use Shortcut with pagedown. " +
+				"Not idempotent: each call scrolls further. Returns 'Scrolled N vertically' or 'Scrolled N horizontally'." + lockedNote,
 			schema: object([]string{"amount"}, map[string]any{
 				"amount":     intProp("Raw wheel units: 120 is one notch, about three lines; use hundreds or thousands to move a page. Positive scrolls up or right, negative down or left."),
 				"x":          intProp("Screen X to move the pointer to first. 0 with y=0 (default) scrolls where the pointer is."),
@@ -479,10 +483,12 @@ func specs() []spec {
 		},
 		{
 			name: "Shortcut", title: "Shortcut", serialized: true, destructive: true, run: withAfter(shortcut),
-			description: "Press a key or key combination in the foreground window, such as ctrl+s, alt+tab, win+e, enter or pagedown. " +
-				"Shortcuts act on the application (ctrl+w closes, alt+f4 quits), so check the foreground window with Snapshot first. " +
-				"For text use Type; to switch windows reliably use FocusWindow. Not idempotent. Returns 'Executed shortcut: <keys>'. " +
-				"Fails if a key name is unknown." + lockedNote,
+			description: "Press a key or key combination in the foreground window. Keys go down in the order written and come up in " +
+				"reverse, all in one burst, so write modifiers first ('ctrl+shift+t', not 't+ctrl+shift'). Every key name is checked " +
+				"before anything is sent: an unknown name fails with nothing pressed. Shortcuts act on whichever application has the " +
+				"focus (ctrl+w closes a tab, alt+f4 quits it), so call FocusWindow first when unsure what is in front, rather than " +
+				"alt+tab, whose result depends on window order. For text use Type. Pass waitMs and snapshot to see the effect in the " +
+				"same call. Not idempotent. Returns 'Executed shortcut: <keys>'." + lockedNote,
 			schema: object([]string{"keys"}, map[string]any{
 				"keys":     strProp("Keys joined with '+', case-insensitive, for example 'ctrl+c', 'ctrl+shift+esc', 'alt+tab', 'win+r', 'f5', 'enter'."),
 				"waitMs":   intProp(waitMsDesc),
@@ -502,10 +508,12 @@ func specs() []spec {
 		},
 		{
 			name: "Wait", title: "Wait", readOnly: true, run: wait,
-			description: "Pause for a set time, for example while an application starts or a download finishes, then answer 'Waited Ns'. " +
-				"It sends no input, so it also works while the session is locked. seconds goes from 0 to 300 with fractions; " +
-				"outside that range it fails at once without waiting, and if the client cancels the request the wait stops early " +
-				"with an error. To pause after Click, Type or Shortcut, pass waitMs (and snapshot) to that tool instead, which saves a call.",
+			description: "Pause for a fixed time and answer 'Waited Ns'. It does not watch the screen or wait for a condition: " +
+				"afterwards call Snapshot to check whether the application finished starting or the download ended, and wait again " +
+				"if not. Prefer several short waits of 2 to 10 seconds checked with Snapshot over one long wait, because the request " +
+				"stays open the whole time; use a fraction such as 0.5 for a menu or animation to settle. If the client cancels the " +
+				"request the wait stops early with an error. To pause after Click, Type or Shortcut, pass waitMs (and snapshot) to " +
+				"that tool instead, which saves a call. It works while the session is locked.",
 			schema: object(nil, map[string]any{"seconds": numProp("Seconds to wait, 0 to 300, fractions allowed (default 1).")}),
 		},
 		{
