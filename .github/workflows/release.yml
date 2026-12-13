@@ -34,7 +34,11 @@ jobs:
             echo "tag $GITHUB_REF_NAME is not winbridge-vMAJOR.MINOR.PATCH" >&2; exit 1
           fi
           version="${GITHUB_REF_NAME#winbridge-v}"
-          mkdir dist
+          # Notes are written before tagging (docs/releases/X.Y.Z.md), so a release never goes out with placeholder text.
+          notes_file="docs/releases/${version}.md"
+          if ! [ -s "$notes_file" ]; then echo "missing release notes $notes_file" >&2; exit 1; fi
+          mkdir dist notes
+          cp "$notes_file" notes/release-notes.md
           (cd agent && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${version}" \
             -o ../dist/winbridge-agent-windows-amd64.exe ./cmd/winbridge-agent)
           (cd cli && GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${version}" \
@@ -45,6 +49,11 @@ jobs:
         with:
           name: dist
           path: dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: notes
+          path: notes/
           if-no-files-found: error
 
   publish:
@@ -60,6 +69,10 @@ jobs:
         with:
           name: dist
           path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: notes
+          path: notes
       - name: Write SHA256SUMS
         working-directory: dist
         run: sha256sum winbridge-agent-windows-amd64.exe winbridge-darwin-arm64 winbridge-darwin-amd64 > SHA256SUMS
@@ -71,10 +84,7 @@ jobs:
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
-          PRIVATE: ${{ github.event.repository.private }}
         run: |
           set -euo pipefail
-          notes="See CHANGELOG.md. Verify with: shasum -a 256 -c SHA256SUMS"
-          if [ "$PRIVATE" != "true" ]; then notes="$notes, and gh attestation verify <file> -R $GITHUB_REPOSITORY"; fi
           gh release create "$GITHUB_REF_NAME" dist/* -R "$GITHUB_REPOSITORY" \
-            --title "WinBridge ${GITHUB_REF_NAME#winbridge-v}" --notes "$notes"
+            --title "WinBridge ${GITHUB_REF_NAME#winbridge-v}" --notes-file notes/release-notes.md

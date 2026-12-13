@@ -357,7 +357,9 @@ because it carries the matching dependency lock and wheelhouse.
 
 ## Publish a version
 
-Set the date of the new version in `CHANGELOG.md` first, then tag `main` once its CI is green:
+Set the date of the new version in `CHANGELOG.md` and write its release notes in `docs/releases/MAJOR.MINOR.PATCH.md`
+first: one opening line in parentheses, then `### Added`, `### Changed` or `### Fixed` as needed, and `### Proof` with a
+`Not checked:` line. Then tag `main` once its CI is green:
 
 ```sh
 git tag -a winbridge-vMAJOR.MINOR.PATCH -m "WinBridge MAJOR.MINOR.PATCH"
@@ -365,9 +367,10 @@ git push origin winbridge-vMAJOR.MINOR.PATCH
 ```
 
 The tag triggers `.github/workflows/release.yml`, which builds and publishes `winbridge-agent-windows-amd64.exe`,
-`winbridge-darwin-arm64`, `winbridge-darwin-amd64` and `SHA256SUMS`, with a provenance attestation. The workflow rejects
-a tag that is not `winbridge-vMAJOR.MINOR.PATCH`; plain `v*` tags belong to the upstream `winremote-mcp` history (its
-`v0.2.0` already exists). To check a release, see [Get the binaries](#get-the-binaries). Why the public
+`winbridge-darwin-arm64`, `winbridge-darwin-amd64` and `SHA256SUMS`, with a provenance attestation, and uses the notes
+file as the release text. The workflow rejects a tag with no notes file and a tag that is not
+`winbridge-vMAJOR.MINOR.PATCH`; plain `v*` tags belong to the upstream `winremote-mcp` history (its `v0.2.0` already
+exists). To check a release, see [Get the binaries](#get-the-binaries). Why the public
 repository has a single commit: [ADR 0002](../adr/0002-repositorio-publico-de-un-commit.md).
 
 ## Removal and revocation
