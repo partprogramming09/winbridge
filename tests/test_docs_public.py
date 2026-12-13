@@ -72,7 +72,7 @@ def test_no_upstream_leftovers_and_changelog_has_a_winbridge_entry():
     first_entry = next(
         line for line in changelog.splitlines() if line.startswith("## ") and not line.startswith("## [Unreleased]")
     )
-    assert first_entry.startswith("## [0.3.1]"), first_entry
+    assert first_entry.startswith("## [0.3.2]"), first_entry
     assert "## Upstream history (winremote-mcp, up to 0.4.24)" in changelog
 
 

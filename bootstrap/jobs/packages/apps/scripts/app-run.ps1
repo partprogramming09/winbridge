@@ -63,7 +63,11 @@ if ($entry.window_title) {
         if ($title -and $title -cmatch [string]$entry.window_title) { break }
         Start-Sleep -Milliseconds 300
     }
-    if (-not ($title -cmatch [string]$entry.window_title)) { Write-Output "warning: no window matching '$($entry.window_title)' appeared in 20 s" }
+    if (-not ($title -cmatch [string]$entry.window_title)) {
+        # A launcher stub exits at once after handing the app to another process: that is not a failure to report as one.
+        if ($p.HasExited) { Write-Output 'note: the process exited before showing a window: a launcher may have opened the app in another process (look for it with Processes), or the app closed at start' }
+        else { Write-Output "warning: no window matching '$($entry.window_title)' appeared in 20 s" }
+    }
 } else {
     Start-Sleep -Seconds 1
 }

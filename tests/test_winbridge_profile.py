@@ -36,7 +36,7 @@ def _valid_kwargs(**overrides):
 
 
 def test_version_contract():
-    assert __version__ == "0.3.1"
+    assert __version__ == "0.3.2"
     assert UPSTREAM_BASE == "0.4.24"
     assert PROFILE_NAME == "winbridge"
 

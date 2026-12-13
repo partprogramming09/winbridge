@@ -125,7 +125,7 @@ function Invoke-Job($file) {
         }
         $log = Join-Path $out "$id.log"
         $err = Join-Path $out "$id.err.log"
-        $psArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $script)) + $argList
+        $psArgs = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $script)) + $argList
         $proc =Start-Process $systemPowerShell -ArgumentList $psArgs -WindowStyle Hidden -PassThru -RedirectStandardOutput $log -RedirectStandardError $err
         $null = $proc.Handle  # without the cached handle ExitCode can be null after the wait
         $limit = (Get-Date).AddSeconds([int]$entry.timeout_s)

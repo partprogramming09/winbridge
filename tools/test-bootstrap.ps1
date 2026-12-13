@@ -718,17 +718,57 @@ try {
         }
     }
 
+    $writableFolders = @('Registration\\CRMLog', 'System32\\FxsTmp', 'System32\\com\\dmp', 'System32\\Microsoft\\Crypto\\RSA\\MachineKeys', 'System32\\Tasks_Migrated', 'System32\\AppLocker', 'SysWOW64\\FxsTmp', 'SysWOW64\\com\\dmp')
+    foreach ($folder in $writableFolders) {
+        Test-Case ('merge rejects an exe in Windows\' + $folder.Replace('\\', '\') + ' without sha256') {
+            $json = New-ProjectsJson -Body ('{"path":"C:\\s","build":{"exe":"C:\\Windows\\' + $folder + '\\b.exe","args":[]}}')
+            $msg = Get-TestMergeError -Packages @(@{ Json = $json })
+            Assert-True ($msg -match 'sha256') -Name 'it asks for a sha256' -Detail $msg
+        }
+    }
+
     Test-Case 'merge: a job that requires a registry appears only when the registry exists' {
         $jobP = '{"jobs":{"bt":{"script":"bt.ps1","requires":"projects"},"gb":{"script":"gb.ps1","requires":"tools.presentmon"},"plain":{"script":"plain.ps1"}}}'
         $none = Invoke-TestMerge -Packages @(@{ Json = $jobP; Scripts = @('bt.ps1', 'gb.ps1', 'plain.ps1') })
         Assert-Equal -Expected 'plain' -Actual (@($none.jobs.Keys) -join ',') -Name 'gated jobs are left out without registries'
+        Assert-Equal -Expected 'plain.ps1' -Actual (@($none.scripts.Keys) -join ',') -Name 'the scripts of left-out jobs are not installed'
         $projects = New-ProjectsJson -Body ('{"path":"C:\\s","build":' + $okStep + '}')
         $withP = Invoke-TestMerge -Packages @(@{ Json = $jobP; Scripts = @('bt.ps1', 'gb.ps1', 'plain.ps1') }, @{ Json = $projects })
         Assert-Equal -Expected 'bt,plain' -Actual ((@($withP.jobs.Keys) | Sort-Object) -join ',') -Name 'projects in another package opens build-test only'
+        Assert-Equal -Expected 'bt.ps1,plain.ps1' -Actual ((@($withP.scripts.Keys) | Sort-Object) -join ',') -Name 'only the script of the opened job stays'
         $tools = '{"jobs":{},"tools":{"presentmon":{"path":"D:\\pm\\PresentMon.exe","sha256":"' + $shaA + '"}}}'
         $withT = Invoke-TestMerge -Packages @(@{ Json = $jobP; Scripts = @('bt.ps1', 'gb.ps1', 'plain.ps1') }, @{ Json = $tools })
         Assert-Equal -Expected 'gb,plain' -Actual ((@($withT.jobs.Keys) | Sort-Object) -join ',') -Name 'presentmon opens gpu-bench only'
         Assert-Equal -Expected 'D:\pm\PresentMon.exe' -Actual $withT.tools.presentmon.path -Name 'tool path is kept'
+    }
+
+    Test-Case 'merge: a script shared with a job that stays is kept' {
+        $jobP = '{"jobs":{"a":{"script":"s.ps1","requires":"projects"},"b":{"script":"s.ps1"}}}'
+        $m = Invoke-TestMerge -Packages @(@{ Json = $jobP; Scripts = @('s.ps1') })
+        Assert-Equal -Expected 's.ps1' -Actual (@($m.scripts.Keys) -join ',') -Name 'the shared script stays'
+    }
+
+    $staleCases = @(
+        @{ N = 'a leftover script'; Ex = @('a.ps1', 'old.ps1'); Wa = @('a.ps1'); Want = 'old.ps1' }
+        @{ N = 'nothing stale'; Ex = @('a.ps1'); Wa = @('a.ps1'); Want = '' }
+        @{ N = 'a different case is the same script'; Ex = @('A.PS1'); Wa = @('a.ps1'); Want = '' }
+        @{ N = 'only .ps1 files are candidates'; Ex = @('keep.txt', 'x.PS1'); Wa = @(); Want = 'x.PS1' }
+        @{ N = 'nothing wanted removes every script'; Ex = @('a.ps1', 'b.ps1'); Wa = @(); Want = 'a.ps1,b.ps1' }
+        @{ N = 'nothing existing'; Ex = @(); Wa = @('a.ps1'); Want = '' }
+    )
+    foreach ($c in $staleCases) {
+        Test-Case ('stale scripts: ' + $c.N) {
+            $got = @(Get-WinBridgeStaleScripts -Existing $c.Ex -Wanted $c.Wa)
+            Assert-Equal -Expected $c.Want -Actual (($got | Sort-Object) -join ',') -Name 'names to delete'
+        }
+    }
+
+    Test-Case 'installer deletes stale scripts only from the top of scripts\ and tolerates a file in use' {
+        $src = Get-Content -LiteralPath (Join-Path $bootstrapRoot 'jobs\Install-WinBridgeJobs.ps1') -Raw
+        Assert-True ($src -match 'Get-WinBridgeStaleScripts') -Name 'the installer asks the pure function'
+        Assert-True ($src -match 'Get-ChildItem -LiteralPath \(Join-Path \$Root ''scripts''\) -Filter ''\*\.ps1'' -File') -Name 'top-level .ps1 files only'
+        Assert-True ($src -notmatch 'scripts[^\r\n]*-Recurse') -Name 'no -Recurse over scripts'
+        Assert-True ($src -match 'Write-Warning') -Name 'a failed delete warns'
     }
 
     Test-Case 'merge: apps still validate and merge as before' {
@@ -1128,6 +1168,14 @@ try {
         $src = Get-Content -LiteralPath (Join-Path $bootstrapRoot 'jobs\packages\apps\scripts\app-run.ps1') -Raw
         Assert-True ($src -notmatch 'class ShellLauncher|ShellLauncher\]') -Name 'app-run no longer carries its own launcher'
         Assert-True ($src -match '\[WinBridgeLauncher\]::Start') -Name 'app-run uses the shared launcher'
+    }
+
+    Test-Case 'app-run: a process that exited without a window gets the launcher note, and the contract lines stay' {
+        $src = Get-Content -LiteralPath (Join-Path $bootstrapRoot 'jobs\packages\apps\scripts\app-run.ps1') -Raw
+        Assert-True ($src -match 'note: the process exited before showing a window: a launcher may have opened the app in another process \(look for it with Processes\), or the app closed at start') -Name 'the exited note is there'
+        Assert-True ($src -match '\$p\.HasExited\)\s*\{\s*Write-Output ''note: the process exited') -Name 'the note is chosen by HasExited'
+        Assert-True ($src -match "warning: no window matching") -Name 'the no-window warning stays for a live process'
+        foreach ($line in "'pid={0}'", "'window={0}'", "'exited={0}'") { Assert-True ($src.Contains($line)) -Name ('contract line ' + $line) }
     }
 
     # build-test.ps1 only defines its pure functions when dot-sourced; the body needs Windows.
