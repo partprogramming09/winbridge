@@ -36,7 +36,7 @@ jobs:
           version="${GITHUB_REF_NAME#winbridge-v}"
           # Notes are written before tagging (docs/releases/X.Y.Z.md), so a release never goes out with placeholder text.
           notes_file="docs/releases/${version}.md"
-          if ! [ -s "$notes_file" ]; then echo "missing release notes $notes_file" >&2; exit 1; fi
+          if ! [ -f "$notes_file" ] || ! grep -q "[^[:space:]]" "$notes_file"; then echo "missing release notes $notes_file" >&2; exit 1; fi
           mkdir dist notes
           cp "$notes_file" notes/release-notes.md
           (cd agent && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${version}" \

@@ -74,7 +74,7 @@ def test_release_notes_come_from_a_written_file_for_the_tag():
     build, publish = _job(release, "build"), _job(release, "publish")
     # The build fails before compiling when the tag has no notes, so a release never goes out with placeholder text.
     assert 'notes_file="docs/releases/${version}.md"' in build
-    assert '[ -s "$notes_file" ]' in build and "exit 1" in build
+    assert 'grep -q "[^[:space:]]" "$notes_file"' in build and "exit 1" in build
     assert "--notes-file" in publish and "--notes " not in publish
 
 
