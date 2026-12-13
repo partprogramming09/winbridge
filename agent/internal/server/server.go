@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"sort"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/partprogramming09/winbridge/agent/internal/desktop"
@@ -37,15 +38,73 @@ type Options struct {
 // maxRequestBytes bounds a request body: the largest legitimate one is a Type call of 100000 characters.
 const maxRequestBytes = 4 << 20
 
-// instructions is what server/discover and initialize tell the client.
-const instructions = "WinBridge MCP Server. Controls a Windows desktop over Tailscale with a reviewed nine-tool " +
-	"profile (Snapshot, Click, Type, Move, Scroll, Shortcut, FocusWindow, Wait, GetSystemInfo) plus optional " +
-	"built-in tools: Diagnose (agent health and logs), Jobs (ListJobs, SubmitJob, JobStatus, WaitJob, CancelJob), " +
-	"Files (read/write inside configured roots), Processes (running process list), and Gateway (ListServers, " +
-	"ServerTools, CallServerTool for allow-listed child MCP servers). Input tools fail while the Windows session " +
-	"is locked; Snapshot shows the lock screen and says so. Jobs, Files, Processes and Diagnose work while locked. " +
-	"Use Diagnose instead of screenshots to check agent health. " +
-	"Prompts (ui-check, remote-build, log-debug) provide ready-to-use workflows built from the current host state."
+// instructions is what server/discover and initialize tell the client: only the tools and prompts this host
+// registers, so a client never plans around something it cannot call.
+func instructions(o Options) string {
+	var b strings.Builder
+	b.WriteString("WinBridge MCP Server. Controls a Windows desktop over Tailscale with a reviewed nine-tool " +
+		"profile (Snapshot, Click, Type, Move, Scroll, Shortcut, FocusWindow, Wait, GetSystemInfo). Input tools " +
+		"fail while the Windows session is locked; Snapshot shows the lock screen and says so, and GetSystemInfo " +
+		"reports the lock state.")
+
+	builtin := map[string]bool{}
+	for _, name := range o.builtinTools() {
+		builtin[name] = true
+	}
+	var parts []string
+	var unlockedOK []string
+	if builtin["Diagnose"] {
+		parts = append(parts, "Diagnose (agent health and logs; use it instead of screenshots to check the agent)")
+		unlockedOK = append(unlockedOK, "Diagnose")
+	}
+	if builtin[tools.JobToolNames[0]] {
+		parts = append(parts, "Jobs (ListJobs, SubmitJob, JobStatus, WaitJob, CancelJob)")
+		unlockedOK = append(unlockedOK, "Jobs")
+	}
+	if builtin[tools.FileToolNames[0]] {
+		parts = append(parts, "Files (read/write inside configured roots)")
+		unlockedOK = append(unlockedOK, "Files")
+	}
+	if builtin["Processes"] {
+		parts = append(parts, "Processes (running process list)")
+		unlockedOK = append(unlockedOK, "Processes")
+	}
+	if builtin[tools.GatewayToolNames[0]] {
+		parts = append(parts, "Gateway (ListServers, ServerTools, CallServerTool for allow-listed child MCP servers)")
+	}
+	if len(parts) > 0 {
+		b.WriteString(" Also enabled: " + strings.Join(parts, "; ") + ".")
+		// Gateway is left out: its child servers may need the desktop, so it is not promised to work while locked.
+		if len(unlockedOK) > 0 {
+			b.WriteString(" " + strings.Join(unlockedOK, ", ") + " work while the session is locked.")
+		}
+	}
+
+	names := prompts.Names(prompts.Options{Jobs: o.Jobs, Files: o.Files, FileRoots: o.FileRoots})
+	b.WriteString(" Prompts (" + strings.Join(names, ", ") + ") provide ready-to-use workflows built from the current host state.")
+	return b.String()
+}
+
+// builtinTools lists the optional tools this host registers, in the order /status reports them.
+func (o Options) builtinTools() []string {
+	builtin := []string{}
+	if o.Diag != nil {
+		builtin = append(builtin, "Diagnose")
+	}
+	if o.Gateway != nil && len(o.Gateway.Names()) > 0 {
+		builtin = append(builtin, tools.GatewayToolNames...)
+	}
+	if o.Jobs != nil {
+		builtin = append(builtin, tools.JobToolNames...)
+	}
+	if o.Files != nil {
+		builtin = append(builtin, tools.FileToolNames...)
+	}
+	if o.Procs != nil {
+		builtin = append(builtin, "Processes")
+	}
+	return builtin
+}
 
 // NewMCPServer builds the MCP server with its tools and prompts.
 func NewMCPServer(o Options) *mcp.Server {
@@ -55,7 +114,7 @@ func NewMCPServer(o Options) *mcp.Server {
 
 func newMCPServer(o Options) (*mcp.Server, []string) {
 	mcpServer := mcp.NewServer(&mcp.Implementation{Name: "winbridge-mcp", Version: o.Version},
-		&mcp.ServerOptions{Instructions: instructions})
+		&mcp.ServerOptions{Instructions: instructions(o)})
 	env := tools.NewEnv(o.Desktop)
 	env.Tasks = o.Tasks
 	env.Gateway = o.Gateway
@@ -86,22 +145,7 @@ func New(o Options) http.Handler {
 			names = append(names, "RunTask")
 		}
 		sort.Strings(names)
-		builtin := []string{}
-		if o.Diag != nil {
-			builtin = append(builtin, "Diagnose")
-		}
-		if o.Gateway != nil && len(o.Gateway.Names()) > 0 {
-			builtin = append(builtin, tools.GatewayToolNames...)
-		}
-		if o.Jobs != nil {
-			builtin = append(builtin, tools.JobToolNames...)
-		}
-		if o.Files != nil {
-			builtin = append(builtin, tools.FileToolNames...)
-		}
-		if o.Procs != nil {
-			builtin = append(builtin, "Processes")
-		}
+		builtin := o.builtinTools()
 		writeJSON(w, map[string]any{
 			"status": "ok", "version": o.Version, "upstream": o.Upstream, "profile": o.profileName(),
 			"strict": o.Strict, "tools": names, "tools_count": len(names), "expected_tools_count": len(profile.Tools),

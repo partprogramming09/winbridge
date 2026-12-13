@@ -396,10 +396,14 @@ func specs() []spec {
 			name: "Snapshot", title: "Snapshot", readOnly: true, run: snapshot,
 			description: "Look at the Windows desktop: a JPEG screenshot, the visible windows as '[handle] title (WxH at x,y)', " +
 				"and up to 50 interactive elements of the foreground window as '[index] label — center (x,y)', plus the system language. " +
-				"Call it before Click, Type or Scroll to get real coordinates, and after them to see the result. Read-only and safe to repeat. " +
-				"While the session is locked it still answers: it says 'Session: LOCKED', the image shows the lock screen and the window list is stale. " +
-				"Do not use it to check whether the agent is healthy (use Diagnose) or only for the lock state (GetSystemInfo is cheaper); " +
-				"set use_vision=false when the text lists are enough, to save tokens.",
+				"Call it before Click, Type, Scroll or Move to get real coordinates, and after them to see the result. " +
+				"Window and element coordinates are always full-screen pixels, even when region, monitor or max_width crop or " +
+				"shrink the image: use those numbers, not positions measured on the picture. Give a window's handle to " +
+				"FocusWindow; element indexes are only labels, and the input tools take the center (x,y). " +
+				"While the session is locked it still answers: it says 'Session: LOCKED', the image shows the lock screen " +
+				"and the window list is stale. A quality outside 1-100 or a malformed region fails with an error and " +
+				"captures nothing. For only the lock state GetSystemInfo is cheaper; set use_vision=false when the text " +
+				"lists are enough, to save tokens.",
 			schema: object(nil, map[string]any{
 				"use_vision": boolProp("Include the screenshot image (default true). false returns only the text: windows, elements and language."),
 				"quality":    intProp("JPEG quality, 1 to 100 (default 75). Lower values give smaller images."),
@@ -411,8 +415,12 @@ func specs() []spec {
 		{
 			name: "Click", title: "Click", serialized: true, destructive: true, run: withAfter(click),
 			description: "Press a mouse button at a screen point, double-click, or only hover. The click reaches whatever is under the point, " +
-				"so it can trigger any action of that application. Take a Snapshot first and use the center (x,y) it reports. " +
-				"Not idempotent: repeating it clicks again. Returns 'Clicked left at (x,y)', 'Double-clicked ...' or 'Hovered at (x,y)'." + lockedNote +
+				"so it can trigger any action of that application, and a second call clicks again: it can toggle a checkbox back " +
+				"or submit a form twice. Use the center (x,y) from Snapshot's element list or a point inside a window from its " +
+				"window list; a point measured on an image scaled with max_width lands elsewhere. button=right opens context menus; " +
+				"action=hover only moves the pointer, for tooltips and menus that open on hover. Pass waitMs (about 500 to 1000) " +
+				"with snapshot=true to see the effect in the same call. Returns 'Clicked left at (x,y)', 'Double-clicked ...' " +
+				"or 'Hovered at (x,y)'; an unknown button or action fails with an error and clicks nothing." + lockedNote +
 				" To type into a field use Type with x,y; to drag use Move with drag=true.",
 			schema: object([]string{"x", "y"}, map[string]any{
 				"x":        intProp("Horizontal screen coordinate in pixels, as Snapshot's window and element lists report it."),
@@ -442,9 +450,13 @@ func specs() []spec {
 		},
 		{
 			name: "Move", title: "Move", serialized: true, destructive: true, run: move,
-			description: "Move the mouse pointer to a screen point, or drag with the left button held from a start point to it " +
-				"(drag=true), for example to move a file, resize a window or select text. A drag can move or drop things in other applications. " +
-				"To press a button use Click; to only show a tooltip, Click with action=hover is enough. Returns 'Moved to (x,y)' or 'Dragged to (x,y)'." + lockedNote,
+			description: "Drag with the left button held from a start point to a screen point (drag=true), for example to move a " +
+				"file, resize a window by its edge or select text; without drag it only moves the pointer. The drag starts at " +
+				"start_x,start_y, or at the current pointer when both are 0, and lasts duration seconds; raise duration to 1 or 2 " +
+				"for applications that ignore fast drags. The drop lands on whatever is under the end point, in any application. " +
+				"Move takes no waitMs or snapshot: call Snapshot afterwards to check the result. To press a button use Click; " +
+				"for a tooltip use Click with action=hover. Returns 'Moved to (x,y)' or 'Dragged to (x,y)'; a duration outside " +
+				"0-30 fails with an error and moves nothing." + lockedNote,
 			schema: object([]string{"x", "y"}, map[string]any{
 				"x":        intProp("Target horizontal screen coordinate in pixels."),
 				"y":        intProp("Target vertical screen coordinate in pixels."),
@@ -490,16 +502,16 @@ func specs() []spec {
 		},
 		{
 			name: "Wait", title: "Wait", readOnly: true, run: wait,
-			description: "Pause, for example while an application starts or a download finishes, then answer 'Waited Ns'. Changes nothing. " +
-				"To pause after Click, Type or Shortcut, pass waitMs (and snapshot) to that tool instead, which saves a call. " +
-				"For a job, use WaitJob.",
+			description: "Pause for a set time, for example while an application starts or a download finishes, then answer 'Waited Ns'. " +
+				"It sends no input, so it also works while the session is locked. seconds goes from 0 to 300 with fractions; " +
+				"outside that range it fails at once without waiting, and if the client cancels the request the wait stops early " +
+				"with an error. To pause after Click, Type or Shortcut, pass waitMs (and snapshot) to that tool instead, which saves a call.",
 			schema: object(nil, map[string]any{"seconds": numProp("Seconds to wait, 0 to 300, fractions allowed (default 1).")}),
 		},
 		{
 			name: "GetSystemInfo", title: "GetSystemInfo", readOnly: true, run: systemInfo,
 			description: "Read the Windows PC's CPU, memory, disk, network and uptime, and whether the session is locked, as text and as " +
-				"structured content (summary, session.locked). The cheapest way to learn the lock state before input tools; it works while locked. " +
-				"For the agent's own version and logs use Diagnose; for running programs use Processes.",
+				"structured content (summary, session.locked). The cheapest way to learn the lock state before input tools; it works while locked.",
 			schema: object(nil, map[string]any{}),
 			outputSchema: object([]string{"summary", "session"}, map[string]any{
 				"summary": strProp("Formatted system summary (CPU, memory, disk, network, uptime)."),

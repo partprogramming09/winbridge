@@ -26,6 +26,44 @@ func (t bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return t.base.RoundTrip(clone)
 }
 
+// The describe image only has the nine tools, so neither its instructions nor its tool descriptions may name an
+// optional tool that a client could not call.
+func TestDescribeNamesNoOptionalTools(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	srv := newDescribeServer()
+	go func() { _ = srv.Run(ctx, serverTransport) }()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "test"}, nil)
+	session, err := client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatalf("connect describe server: %v", err)
+	}
+	defer session.Close()
+
+	optional := []string{"Diagnose", "WaitJob", "Processes", "Gateway", "remote-build", "log-debug"}
+	inst := session.InitializeResult().Instructions
+	for _, word := range optional {
+		if strings.Contains(inst, word) {
+			t.Errorf("instructions must not name optional feature %q:\n%s", word, inst)
+		}
+	}
+
+	tools, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatalf("describe tools/list: %v", err)
+	}
+	for _, tl := range tools.Tools {
+		for _, word := range []string{"Diagnose", "Processes", "WaitJob"} {
+			if strings.Contains(tl.Description, word) {
+				t.Errorf("%s description must not name %q: %q", tl.Name, word, tl.Description)
+			}
+		}
+	}
+}
+
 func TestDescribeServerMatchesAgentAndRefusesAllToolCalls(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
