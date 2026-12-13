@@ -89,7 +89,7 @@ Verificado en el laptop (2026-11-04) con la sesión bloqueada: `ListJobs`, `Subm
 ## Reglas
 
 - Un trabajo a la vez. `SubmitJob` sin `queue` falla con `busy` y los ids activos.
-- **`TEMP` de los trabajos (para quien escribe un paquete):** el ejecutor da a cada trabajo `TEMP` y `TMP` = `C:\ProgramData\WinBridgeJobs\tmp`, que solo escriben administradores, y es el único sitio donde puede compilar `Add-Type`. Lo que deba escribir o conservar el usuario (perfiles de navegador, archivos que otro programa debe leer) necesita una **ruta explícita** del área del usuario, por ejemplo `Join-Path $env:LOCALAPPDATA 'Temp'`. Medido en el laptop (2026-11-04): con ese `TEMP`, Chrome sin ventana con `--user-data-dir=$env:TEMP\...` arrancó 0 procesos (creó la carpeta y no avanzó); con `%LOCALAPPDATA%\Temp` arrancó 12. El paquete de VegaFlow lo sufrió: `bg-factors` terminó "bien" pero con `procesos=0`, sin carga de fondo, y dio ~124 fps en todas las condiciones. Ante un trabajo que arranque programas sin ventana, comprueba que arrancaron de verdad (cuenta de procesos) y no te fíes solo del código de salida. No se cambia el `TEMP` de todos los trabajos con `env` del manifiesto: reabriría el vector de `Add-Type` para ese paquete.
+- **`TEMP` de los trabajos (para quien escribe un paquete):** el ejecutor da a cada trabajo `TEMP` y `TMP` = `C:\ProgramData\WinBridgeJobs\tmp`, que solo escriben administradores, y es el único sitio donde puede compilar `Add-Type`. Lo que deba escribir o conservar el usuario (perfiles de navegador, archivos que otro programa debe leer) necesita una **ruta explícita** del área del usuario, por ejemplo `Join-Path $env:LOCALAPPDATA 'Temp'`. Medido en el laptop (2026-11-04): con ese `TEMP`, Chrome sin ventana con `--user-data-dir=$env:TEMP\...` arrancó 0 procesos (creó la carpeta y no avanzó); con `%LOCALAPPDATA%\Temp` arrancó 12. Un paquete de medición lo sufrió: `bg-factors` terminó "bien" pero con `procesos=0`, sin carga de fondo, y dio ~124 fps en todas las condiciones. Ante un trabajo que arranque programas sin ventana, comprueba que arrancaron de verdad (cuenta de procesos) y no te fíes solo del código de salida. No se cambia el `TEMP` de todos los trabajos con `env` del manifiesto: reabriría el vector de `Add-Type` para ese paquete.
 - **Limpieza:** al arrancar y cada 6 horas el ejecutor borra de `out\` todos los archivos (estado, registro, errores, petición) de los trabajos terminados hace más de 14 días (`-KeepDays` del ejecutor), nunca los de uno en curso ni archivos que no sean suyos; borra también marcadores de `cancel\` y archivos de `tmp\` de más de un día. Se anota en `runner.log` (`cleanup: ...`).
 - **Trabajo interrumpido:** si el ejecutor se detiene a mitad de un trabajo (reinicio, caída, reinicio manual de la tarea), al volver lo marca `failed` con el error `the runner stopped while this job was running`. Antes quedaba en `running` y el agente lo contaba como ocupado para siempre. El proceso del trabajo, si siguió vivo, no se detiene.
 - Cancelar mata el árbol de procesos del trabajo.
@@ -218,14 +218,14 @@ Lo que ve el agente:
 
 Límites: tiempo máximo 60 s. Con `Name`, el trabajo lee hasta 1000 eventos por proveedor antes de filtrar, para no perder coincidencias. Los identificadores del catálogo se confirman con eventos reales del PC al instalarlo; si alguno no existe, se corrige con un ADR nuevo, no en silencio.
 
-**Registros de la app para `ListFiles` y `ReadFile`.** Para que el agente lea registros de una aplicación, como `ab.log` de VegaFlow, añade su carpeta como raíz de lectura. Las herramientas de archivos son opcionales ([ADR 0003](adr/0003-herramientas-de-archivos-opt-in.md)). `-ReadRoot` reescribe todo el bloque `[files]`, así que pasa también las raíces que ya tengas (`-ReadRoot` y `-WriteRoot`):
+**Registros de la app para `ListFiles` y `ReadFile`.** Para que el agente lea registros de una aplicación, como `app.log` de `MiApp`, añade su carpeta como raíz de lectura. Las herramientas de archivos son opcionales ([ADR 0003](adr/0003-herramientas-de-archivos-opt-in.md)). `-ReadRoot` reescribe todo el bloque `[files]`, así que pasa también las raíces que ya tengas (`-ReadRoot` y `-WriteRoot`):
 
 ```powershell
 # en el laptop; <raíz que ya tenías> es un placeholder
-.\bootstrap\scripts\Set-WinBridgeFiles.ps1 -ReadRoot '<raíz que ya tenías>', 'C:\ProgramData\VegaFlow'
+.\bootstrap\scripts\Set-WinBridgeFiles.ps1 -ReadRoot '<raíz que ya tenías>', 'C:\ProgramData\MiApp'
 ```
 
-Todo lo que haya bajo `C:\ProgramData\VegaFlow` pasa a ser legible por el agente: revisa que no haya claves ni contraseñas guardadas ahí. Detalle en [operar-winbridge.md](guides/operar-winbridge.md).
+Todo lo que haya bajo `C:\ProgramData\MiApp` pasa a ser legible por el agente: revisa que no haya claves ni contraseñas guardadas ahí. Detalle en [operar-winbridge.md](guides/operar-winbridge.md).
 
 ## Límites de seguridad conocidos
 
