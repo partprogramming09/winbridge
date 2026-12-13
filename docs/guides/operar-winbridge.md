@@ -32,8 +32,8 @@ remote-administration product. This guide is for the person who installs and ope
    directly to Windows Credential Manager.
 5. Management scripts for doctor/status, logs, restart, client allowlist, update
    with rollback, and removal.
-6. A native Go agent, with the built-in read-only tools `Processes` and `Diagnose`, plus optional job and gateway tools that
-   are not counted among the nine profile tools.
+6. A native Go agent, with the built-in read-only tools `Processes` and `Diagnose`, plus optional job, gateway and file tools
+   that are not counted among the nine profile tools.
 7. The `winbridge` client for macOS: `hosts`, `adopt`, `status`, `doctor`, `logs`, `restart`, `update`, `call` and `jobs`.
 
 Some upstream documents remain in `docs/` for reference and say so in their header. This file
@@ -156,7 +156,7 @@ Build the Go agent first (see the README), then pass it with `--go-agent`; this 
 
 ```sh
 uv run python tools/build_bundle.py --go-agent dist-go/winbridge-agent.exe --ssh-public-key-file ~/.ssh/id_ed25519.pub
-uv run python tools/build_bundle.py --verify dist/winbridge-0.1.0-bundle.zip
+uv run python tools/build_bundle.py --verify dist/winbridge-0.3.0-bundle.zip
 ```
 
 Without `--go-agent` the build packs the Python server instead, which needs Windows x64 and CPython 3.12 and has weaker
@@ -271,7 +271,7 @@ All paths below are under `%LOCALAPPDATA%\winbridge` unless noted.
 | Allowlist | `bin\Manage-WinBridgeClients.ps1 -Action list` |
 | Add client | `bin\Manage-WinBridgeClients.ps1 -Action add -Client 100.64.0.2` |
 | Tailnet-wide client rule | `bin\Manage-WinBridgeClients.ps1 -Action tailnet` |
-| Update | `bin\Update-WinBridge.ps1 -WheelPath <wheel> -Sha256 <sha> -ExpectedVersion 0.1.0` |
+| Update | `bin\Update-WinBridge.ps1 -WheelPath <wheel> -Sha256 <sha> -ExpectedVersion 0.3.0` |
 | Remove | elevated `bin\Remove-WinBridge.ps1 -Purge -RemoveFirewall` |
 
 Daily operations do not require elevation. Removal needs elevation for the
@@ -301,6 +301,45 @@ in both counts, so they are not added. Both are read-only and report `SKIP` with
 the log cannot be read (for example, a session without administrator rights).
 The doctor writes UTF-8, so accents in a Spanish host's messages arrive intact.
 
+## Let the agent read files (opt-in)
+
+By default the agent cannot read any file. To let it list and read files inside folders you choose, run on the PC (as the
+owner, no elevation):
+
+```powershell
+.\bootstrap\scripts\Set-WinBridgeFiles.ps1 -ReadRoot C:\Users\alice\Shared
+```
+
+The script writes `[files]` to `config\local.toml`, asks the agent to check it and restarts the agent. If the agent refuses
+a folder (a drive root, your whole user profile, `.ssh`, `AppData`, the Start menu, Windows, Program Files, a `PATH` folder or
+WinBridge's own folders), the previous configuration is put back and the error says which folder overlaps. Check from the Mac:
+
+```
+winbridge call ReadFile -args '{"path":"C:\\Users\\alice\\Shared\\notes.txt"}'
+```
+
+The agent also refuses to start if a listed folder does not exist (an unplugged drive, a renamed folder): fix the folder or run
+`-Remove`. You should see the text; a path outside the folder returns `isError: true`. `winbridge status` still says `9 tools`. To turn
+it off run `Set-WinBridgeFiles.ps1 -Remove`. The Python fallback has no file tools. The folders limit a deceived agent, not
+someone who already controls your Windows account; see [ADR 0003](../adr/0003-herramientas-de-archivos-opt-in.md).
+
+### Let the agent write files (opt-in)
+
+Writing is a separate list of folders, and the riskiest part of the file tools (read the write-folder paragraph in
+[`SECURITY.md`](../../SECURITY.md) first). Use an empty folder made for it:
+
+```powershell
+.\bootstrap\scripts\Set-WinBridgeFiles.ps1 -ReadRoot C:\Users\alice\Shared -WriteRoot C:\Users\alice\AgentOut
+```
+
+A write folder is also readable. `WriteFile{path, content, encoding?, overwrite?}` creates a file there only if it does not
+exist (`overwrite=true` replaces it), accepts only `txt md json csv log xml yaml yml toml ini html png jpg pdf` (case
+ignored), needs the parent folder to exist and takes at most `max_bytes` (UTF-8 or `encoding=base64`). Anything else, a
+read-only folder or a path outside returns `isError: true` and writes nothing. The script writes the whole `[files]` table
+every time, so run it with every folder you want: `-ReadRoot` alone drops the write folders. `winbridge doctor` shows
+`files_write` as a warning while a write folder exists and as a failure if it was deleted. A read folder inside a write folder
+is refused (it would be writable); a write folder inside a read folder is fine. On Windows, `overwrite=true` fails with an access error while another program has the target open; the old file stays whole. `-Remove` turns off all file tools.
+
 ## Update and rollback
 
 For a Go install, run `winbridge update <host> --bundle <zip>` on the Mac: it copies the ZIP over SSH, checks its SHA-256,
@@ -315,6 +354,24 @@ archives the wheel under `packages\`, and updates the state. On any failure it
 reinstalls the previous archived wheel, restarts the supervisor, and reports
 `rolled_back`. The bundle itself is still the recommended update vehicle,
 because it carries the matching dependency lock and wheelhouse.
+
+## Publish a version
+
+Set the date of the new version in `CHANGELOG.md` and write its release notes in `docs/releases/MAJOR.MINOR.PATCH.md`
+first: one opening line in parentheses, then `### Added`, `### Changed` or `### Fixed` as needed, and `### Proof` with a
+`Not checked:` line. Then tag `main` once its CI is green:
+
+```sh
+git tag -a winbridge-vMAJOR.MINOR.PATCH -m "WinBridge MAJOR.MINOR.PATCH"
+git push origin winbridge-vMAJOR.MINOR.PATCH
+```
+
+The tag triggers `.github/workflows/release.yml`, which builds and publishes `winbridge-agent-windows-amd64.exe`,
+`winbridge-darwin-arm64`, `winbridge-darwin-amd64` and `SHA256SUMS`, with a provenance attestation, and uses the notes
+file as the release text. The workflow rejects a tag with no notes file and a tag that is not
+`winbridge-vMAJOR.MINOR.PATCH`; plain `v*` tags belong to the upstream `winremote-mcp` history (its `v0.2.0` already
+exists). To check a release, see [Get the binaries](#get-the-binaries). Why the public
+repository has a single commit: [ADR 0002](../adr/0002-repositorio-publico-de-un-commit.md).
 
 ## Removal and revocation
 
@@ -377,7 +434,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\check-ps1.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\test-bootstrap.ps1
 pwsh -NoProfile -File tools\check-ps1.ps1
 python tools\build_bundle.py --allow-no-ssh-key
-python tools\build_bundle.py --verify dist\winbridge-0.1.0-bundle.zip
+python tools\build_bundle.py --verify dist\winbridge-0.3.0-bundle.zip
 ```
 
 The PowerShell contract tests use a throwaway `LOCALAPPDATA` and never touch

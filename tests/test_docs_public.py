@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 from pathlib import Path
@@ -59,11 +60,19 @@ def test_community_files_exist_and_issue_form_blocks_security_reports():
 
 
 def test_no_upstream_leftovers_and_changelog_has_a_winbridge_entry():
-    for name in ("Dockerfile", "glama.json", "mkdocs.yml", "README.zh-CN.md"):
+    # The image built the agent outside the strict profile (ADR 0001), so neither it nor its demo config is kept.
+    for name in ("Dockerfile", ".dockerignore", "docker", "mkdocs.yml", "README.zh-CN.md"):
         assert not (REPO_ROOT / name).exists(), name
+    assert "docker" not in _read(REPO_ROOT / ".github" / "dependabot.yml")
+    assert json.loads(_read(REPO_ROOT / "glama.json")) == {
+        "$schema": "https://glama.ai/mcp/schemas/server.json",
+        "maintainers": ["partprogramming09"],
+    }
     changelog = _read(REPO_ROOT / "CHANGELOG.md")
-    first_entry = next(line for line in changelog.splitlines() if line.startswith("## "))
-    assert first_entry.startswith("## [0.1.0]"), first_entry
+    first_entry = next(
+        line for line in changelog.splitlines() if line.startswith("## ") and not line.startswith("## [Unreleased]")
+    )
+    assert first_entry.startswith("## [0.3.0]"), first_entry
     assert "## Upstream history (winremote-mcp, up to 0.4.24)" in changelog
 
 
@@ -107,6 +116,8 @@ WORKING_MATERIAL = (
     "docs/research",
     "docs/diagrams/plan-publicar.html",
     "docs/diagrams/plan-publicar.png",
+    "docs/diagrams/herramientas-archivos.html",
+    "docs/diagrams/herramientas-archivos.png",
 )
 
 
@@ -128,8 +139,12 @@ def test_public_docs_do_not_link_to_working_material():
         assert name not in index, name
 
 
+# WinBridge's own skill is written for this fork; every other page under skill/ comes from upstream.
+OWN_SKILL_DIR = REPO_ROOT / "skill" / "claude" / "winbridge"
+
+
 def test_inherited_skill_pages_carry_the_upstream_notice():
-    pages = sorted((REPO_ROOT / "skill").rglob("*.md"))
+    pages = sorted(p for p in (REPO_ROOT / "skill").rglob("*.md") if OWN_SKILL_DIR not in p.parents)
     assert pages
     for page in pages:
         head = "\n".join(_read(page).splitlines()[:8])

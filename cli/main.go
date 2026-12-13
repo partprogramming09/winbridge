@@ -24,10 +24,37 @@ Usage:
   winbridge adopt [HOST]                create a new key, keep it in the Keychain and pair the host
   winbridge update [HOST] --bundle ZIP  update a Go install from a bundle ZIP over SSH, no UAC; rolls back on failure
   winbridge call [--host H] TOOL [-args JSON | -args-file F]   call any tool of the host
-  winbridge jobs [--host H] list|busy|submit JOB [K=V...]|run JOB [K=V...]|status ID|wait ID|cancel ID
+  winbridge tools [HOST] [-json]        list the host's tools with a one-line description
+  winbridge jobs [--host H] list|busy|submit JOB [K=V...]|run [--stream] JOB [K=V...]|status ID|logs ID [--tail N] [--grep RE]|wait ID|cancel ID
                                         run jobs on the host's elevated runner (-queue, -timeout, -offset, -limit)
+  winbridge cp [--host H] [--overwrite] <src> <dst>
+                                        copy a file between the host and this Mac over ReadFile/WriteFile
+  winbridge file [--host H] tail PATH [-n BYTES]
+                                        read the last bytes of a remote file via ReadFile
+  winbridge gw [--host H] [-timeout SECONDS] SERVER TOOL [JSON]
+                                        call a tool of an MCP server behind the host's gateway
   winbridge version
+  winbridge help [command]              show general usage or the usage of one command
+  winbridge <command> --help            show the usage of one command
 `
+
+// commandUsage is what `winbridge <command> --help` prints, before reading the config or opening a connection.
+var commandUsage = map[string]string{
+	"hosts":   "usage: winbridge hosts\n       winbridge hosts add NAME [--address --port --user --ssh-key --client-ip]\n",
+	"status":  "usage: winbridge status [HOST]\n",
+	"doctor":  "usage: winbridge doctor [HOST]\n",
+	"logs":    "usage: winbridge logs [HOST] [-n LINES]\n",
+	"restart": "usage: winbridge restart [HOST]\n",
+	"adopt":   "usage: winbridge adopt [HOST]\n",
+	"update":  "usage: winbridge update [HOST] --bundle ZIP\n",
+	"call":    "usage: winbridge call [--host H] TOOL [-args JSON | -args-file FILE] [-timeout SECONDS]\n",
+	"tools":   "usage: winbridge tools [HOST] [-json]\n",
+	"jobs":    "usage: winbridge jobs [--host H] list|busy|submit JOB [K=V...]|run [--stream] JOB [K=V...]|status ID|logs ID [--tail N] [--grep RE]|wait ID|cancel ID\n",
+	"cp":      "usage: winbridge cp [--host H] [--overwrite] <src> <dst>\n",
+	"file":    "usage: winbridge file [--host H] tail PATH [-n BYTES]\n",
+	"gw":      "usage: winbridge gw [--host H] [-timeout SECONDS] SERVER TOOL [JSON]\n",
+	"version": "usage: winbridge version\n",
+}
 
 // main dispatches the subcommand and exits non-zero on failure.
 func main() {
@@ -44,8 +71,24 @@ func run(args []string, r Runner, out *os.File) error {
 		return nil
 	}
 	cmd, rest := args[0], args[1:]
+	if cmd == "help" {
+		if len(rest) > 0 {
+			if text, ok := commandUsage[rest[0]]; ok {
+				fmt.Fprint(out, text)
+				return nil
+			}
+		}
+		fmt.Fprint(out, usage)
+		return nil
+	}
+	if hasHelpFlag(rest) {
+		if text, ok := commandUsage[cmd]; ok {
+			fmt.Fprint(out, text)
+			return nil
+		}
+	}
 	switch cmd {
-	case "help", "-h", "--help":
+	case "-h", "--help":
 		fmt.Fprint(out, usage)
 		return nil
 	case "version", "--version":
@@ -60,8 +103,11 @@ func run(args []string, r Runner, out *os.File) error {
 	if cmd == "hosts" {
 		return hostsCommand(rest, path, cfg, out)
 	}
-	if cmd == "call" || cmd == "jobs" {
+	if cmd == "call" || cmd == "jobs" || cmd == "tools" {
 		return remoteTools(cmd, rest, cfg, macKeychain{run: r}, out)
+	}
+	if cmd == "cp" || cmd == "file" || cmd == "gw" {
+		return runMCPSubcommand(cmd, rest, cfg, macKeychain{run: r}, out)
 	}
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	lines := fs.Int("n", 80, "log lines")
@@ -156,4 +202,46 @@ func hostsCommand(args []string, path string, cfg Config, out *os.File) error {
 	}
 	fmt.Fprintf(out, "host %s saved in %s\n", name, path)
 	return nil
+}
+
+// hasHelpFlag reports whether args contains --help or -h before a `--` terminator.
+func hasHelpFlag(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		if a == "--help" || a == "-h" {
+			return true
+		}
+	}
+	return false
+}
+
+// runMCPSubcommand resolves the host and opens an MCP session for cp, file and gw.
+func runMCPSubcommand(cmd string, args []string, cfg Config, s Secrets, out *os.File) error {
+	hostName, rest := takeHost(args)
+	name, host, err := cfg.resolve(hostName)
+	if err != nil {
+		return err
+	}
+	if err := host.validate(); err != nil {
+		return fmt.Errorf("host %s: %w", name, err)
+	}
+	key, err := s.Get(host.KeychainService)
+	if err != nil {
+		return err
+	}
+	c, err := dialMCP(newHTTPClientNoTimeout(), host, key)
+	if err != nil {
+		return fmt.Errorf("host %s: %w", name, err)
+	}
+	switch cmd {
+	case "cp":
+		return cpCommand(c, rest, out)
+	case "file":
+		return fileCommand(c, rest, out)
+	case "gw":
+		return gwCommand(c, rest, out)
+	}
+	return fmt.Errorf("unknown command %q", cmd)
 }

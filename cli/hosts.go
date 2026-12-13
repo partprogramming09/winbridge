@@ -24,7 +24,8 @@ type Host struct {
 
 // Config is the file ~/.config/winbridge/hosts.json.
 type Config struct {
-	Hosts map[string]Host `json:"hosts"`
+	DefaultHost string          `json:"default_host,omitempty"`
+	Hosts       map[string]Host `json:"hosts"`
 }
 
 // configPath returns the location of the hosts file, overridable with WINBRIDGE_CONFIG.
@@ -70,8 +71,23 @@ func saveConfig(path string, cfg Config) error {
 	return os.WriteFile(path, append(data, '\n'), 0o600)
 }
 
-// resolve picks a host by name, or the only host when no name is given.
+// resolve picks a host using the precedence:
+// explicit name (--host / positional) > WINBRIDGE_HOST > .winbridge.toml (walking up from cwd) > default_host > sole host.
 func (c Config) resolve(name string) (string, Host, error) {
+	if name == "" {
+		name = strings.TrimSpace(os.Getenv("WINBRIDGE_HOST"))
+	}
+	if name == "" {
+		if cwd, err := os.Getwd(); err == nil {
+			if h, src := findProjectHost(cwd); h != "" {
+				name = h
+				fmt.Fprintf(os.Stderr, "winbridge: host %s (from %s)\n", name, src)
+			}
+		}
+	}
+	if name == "" {
+		name = strings.TrimSpace(c.DefaultHost)
+	}
 	if name != "" {
 		h, ok := c.Hosts[name]
 		if !ok {
@@ -87,6 +103,60 @@ func (c Config) resolve(name string) (string, Host, error) {
 		return names[0], c.Hosts[names[0]], nil
 	}
 	return "", Host{}, fmt.Errorf("several hosts configured (%s); name one", strings.Join(names, ", "))
+}
+
+// findProjectHost walks up from dir looking for a .winbridge.toml file and returns its top-level `host` value and file path.
+// It stops at the git root (.git) or the user's home directory, whichever comes first.
+func findProjectHost(dir string) (string, string) {
+	home, _ := os.UserHomeDir()
+	for {
+		p := filepath.Join(dir, ".winbridge.toml")
+		if data, err := os.ReadFile(p); err == nil {
+			if h := parseProjectHost(string(data)); h != "" {
+				return h, p
+			}
+		}
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+			return "", ""
+		}
+		if home != "" && dir == home {
+			return "", ""
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", ""
+		}
+		dir = parent
+	}
+}
+
+// parseProjectHost extracts the top-level `host = "..."` key from a small .winbridge.toml file.
+func parseProjectHost(content string) string {
+	for _, line := range strings.Split(content, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "[") {
+			// Stop at the first table header; `host` is a top-level key.
+			return ""
+		}
+		k, v, ok := strings.Cut(trimmed, "=")
+		if !ok || strings.TrimSpace(k) != "host" {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		if len(v) >= 1 && (v[0] == '"' || v[0] == '\'') {
+			if end := strings.IndexByte(v[1:], v[0]); end >= 0 {
+				return strings.TrimSpace(v[1 : 1+end])
+			}
+		}
+		if i := strings.IndexByte(v, '#'); i >= 0 {
+			v = v[:i]
+		}
+		return strings.TrimSpace(v)
+	}
+	return ""
 }
 
 // names returns the host names in alphabetical order.

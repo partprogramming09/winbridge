@@ -110,7 +110,7 @@ try {
     & python (Join-Path $repo 'tools\build_bundle.py') --allow-no-ssh-key `
         --out-dir (Join-Path $work 'out') --build-dir (Join-Path $work 'build') --wheelhouse (Join-Path $work 'wheels')
     if ($LASTEXITCODE -ne 0) { throw 'build_bundle.py failed.' }
-    $zip = Join-Path $work 'out\winbridge-0.1.0-bundle.zip'
+    $zip = Join-Path $work 'out\winbridge-0.3.0-bundle.zip'
     & python (Join-Path $repo 'tools\build_bundle.py') --verify $zip | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'The bundle did not verify.' }
     $bundle = Join-Path $work 'bundle'
@@ -212,7 +212,7 @@ try {
         & python (Join-Path $repo 'tools\build_bundle.py') --go-agent $env:WB_GO_AGENT_EXE --allow-no-ssh-key `
             --out-dir $goOut --build-dir (Join-Path $work 'go-build')
         if ($LASTEXITCODE -ne 0) { throw 'build_bundle.py --go-agent failed.' }
-        $goZip = Join-Path $goOut 'winbridge-0.1.0-bundle.zip'
+        $goZip = Join-Path $goOut 'winbridge-0.3.0-bundle.zip'
         & python (Join-Path $repo 'tools\build_bundle.py') --verify $goZip | Out-Null
         if ($LASTEXITCODE -ne 0) { throw 'The Go bundle did not verify.' }
         Write-Host ('[e2e] Go bundle size: ' + (Get-Item -LiteralPath $goZip).Length + ' bytes')
@@ -262,7 +262,7 @@ try {
             }
             Write-Host ($diagOut.Substring(0, [Math]::Min(1800, $diagOut.Length)) -replace [regex]::Escape($key), '[key]')
             Assert-That ($diagOut -match $bundleExeSha) 'Diagnose reports the SHA-256 of the exe in the bundle'
-            Assert-That ($diagOut -match '"last_install"' -and $diagOut -match '"locked": false') 'Diagnose reports the last install and an unlocked session'
+            Assert-That ($diagOut -match '"last_install"' -and $diagOut -match '"locked":\s*false') 'Diagnose reports the last install and an unlocked session'
             Assert-That ($diagOut -notmatch $key) 'Diagnose never returns the auth key'
         }
 
@@ -319,6 +319,90 @@ try {
             Assert-That ($LASTEXITCODE -eq 0) 'Set-WinBridgeServer.ps1 removes the open server'
         }
 
+        if ($env:WB_CALL_EXE) {
+            Step 'Opt-in file tools: reading inside one folder, refusing everything that escapes it.'
+            $filesRoot = 'C:\wb-files-ci'
+            Remove-Item -LiteralPath $filesRoot -Recurse -Force -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Path (Join-Path $filesRoot 'ok') -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $filesRoot 'ok\a.txt') -Value 'hello-from-ci' -Encoding ascii
+            Set-Content -LiteralPath (Join-Path $filesRoot 'secret.txt') -Value 'top-secret-ci' -Encoding ascii
+            & cmd /c mklink /J (Join-Path $filesRoot 'ok\jn') $filesRoot | Out-Null
+            $setter = Join-Path $root 'bin\Set-WinBridgeFiles.ps1'
+            & powershell -NoProfile -ExecutionPolicy Bypass -File $setter -ReadRoot 'C:\' -Json | Out-Null
+            Assert-That ($LASTEXITCODE -ne 0) 'a drive root is refused as a file folder'
+            Assert-That ((Get-Content -LiteralPath (Join-Path $root 'config\local.toml') -Raw) -notmatch '\[files\]') 'the refused [files] table was rolled back out of local.toml'
+            $status = (Invoke-Http -Path '/status' -Key $key).Content | ConvertFrom-Json
+            Assert-That (@($status.builtin_tools) -notcontains 'ReadFile') 'without [files] the file tools do not exist'
+            $setOut = & powershell -NoProfile -ExecutionPolicy Bypass -File $setter -ReadRoot (Join-Path $filesRoot 'ok') -Json | Out-String
+            Assert-That ($LASTEXITCODE -eq 0) ('Set-WinBridgeFiles.ps1 succeeds: ' + $setOut.Trim())
+            $status = (Invoke-Http -Path '/status' -Key $key).Content | ConvertFrom-Json
+            Assert-That ([int]$status.tools_count -eq 9 -and @($status.builtin_tools) -contains 'ReadFile' -and @($status.builtin_tools) -contains 'ListFiles') 'the file tools are built-in and the strict count stays 9'
+            $env:WINBRIDGE_KEY = $key
+            try {
+                $mcp = 'http://' + $serverIp + ':' + $Port + '/mcp'
+                $argsFile = Join-Path $work 'files-args.json'
+                function Invoke-FileTool([string]$Tool, [string]$Path, [hashtable]$Extra = @{}) {
+                    $toolArgs = @{ path = $Path }
+                    foreach ($k in $Extra.Keys) { $toolArgs[$k] = $Extra[$k] }
+                    Set-Content -LiteralPath $argsFile -Value ($toolArgs | ConvertTo-Json -Compress) -Encoding ascii
+                    return (& $env:WB_CALL_EXE --url $mcp --tool $Tool --args-file $argsFile 2>&1 | Out-String)
+                }
+                $okOut = Invoke-FileTool 'ReadFile' (Join-Path $filesRoot 'ok\a.txt')
+                Assert-That ($okOut -match 'hello-from-ci' -and $okOut -notmatch 'isError: true') 'ReadFile returns a file inside the folder'
+                $listOut = Invoke-FileTool 'ListFiles' (Join-Path $filesRoot 'ok')
+                Assert-That ($listOut -match 'a\.txt') 'ListFiles shows the file'
+                $escapes = [ordered]@{
+                    'a .. escape'                 = (Join-Path $filesRoot 'ok\..\secret.txt')
+                    'an alternate data stream'    = (Join-Path $filesRoot 'ok\a.txt:s')
+                    'a device name'               = (Join-Path $filesRoot 'ok\NUL')
+                    'a junction pointing outside' = (Join-Path $filesRoot 'ok\jn\secret.txt')
+                    'a sibling folder'            = (Join-Path $filesRoot 'secret.txt')
+                }
+                foreach ($name in $escapes.Keys) {
+                    $out = Invoke-FileTool 'ReadFile' $escapes[$name]
+                    Assert-That ($out -match 'isError: true' -and $out -notmatch 'top-secret-ci') ('ReadFile refuses ' + $name)
+                }
+
+                # Write folder: a data file goes in, nothing is replaced unless asked, no script goes in, and the doctor says it is open.
+                $outRoot = Join-Path $filesRoot 'out'
+                New-Item -ItemType Directory -Path $outRoot -Force | Out-Null
+                $setOut = & powershell -NoProfile -ExecutionPolicy Bypass -File $setter -ReadRoot (Join-Path $filesRoot 'ok') -WriteRoot $outRoot -Json | Out-String
+                Assert-That ($LASTEXITCODE -eq 0) ('Set-WinBridgeFiles.ps1 -WriteRoot succeeds: ' + $setOut.Trim())
+                $w1 = Invoke-FileTool 'WriteFile' (Join-Path $outRoot 'note.txt') @{ content = 'written-by-ci' }
+                Assert-That ($w1 -match 'wrote 13 bytes' -and $w1 -notmatch 'isError: true') ('WriteFile creates a file in the write folder: ' + $w1.Trim())
+                Assert-That ((Get-Content -LiteralPath (Join-Path $outRoot 'note.txt') -Raw).Trim() -eq 'written-by-ci') 'the file on disk has the written content'
+                $w2 = Invoke-FileTool 'WriteFile' (Join-Path $outRoot 'note.txt') @{ content = 'second' }
+                Assert-That ($w2 -match 'isError: true' -and $w2 -match 'already exists') 'WriteFile does not replace a file unless overwrite=true'
+                Assert-That ((Get-Content -LiteralPath (Join-Path $outRoot 'note.txt') -Raw).Trim() -eq 'written-by-ci') 'the refused write left the file alone'
+                $w3 = Invoke-FileTool 'WriteFile' (Join-Path $outRoot 'note.txt') @{ content = 'second'; overwrite = $true }
+                Assert-That ($w3 -notmatch 'isError: true' -and (Get-Content -LiteralPath (Join-Path $outRoot 'note.txt') -Raw).Trim() -eq 'second') 'WriteFile with overwrite=true replaces it'
+                foreach ($bad in @('run.ps1', 'run.bat', 'noext', 'note.txt.exe')) {
+                    $w = Invoke-FileTool 'WriteFile' (Join-Path $outRoot $bad) @{ content = 'x' }
+                    Assert-That ($w -match 'isError: true' -and -not (Test-Path -LiteralPath (Join-Path $outRoot $bad))) ('WriteFile refuses ' + $bad)
+                }
+                $w4 = Invoke-FileTool 'WriteFile' (Join-Path $filesRoot 'ok\b.txt') @{ content = 'x' }
+                Assert-That ($w4 -match 'isError: true' -and $w4 -match 'read-only' -and -not (Test-Path -LiteralPath (Join-Path $filesRoot 'ok\b.txt'))) 'WriteFile refuses a read-only folder'
+                $w5 = Invoke-FileTool 'WriteFile' (Join-Path $outRoot 'a.txt:s') @{ content = 'x' }
+                Assert-That ($w5 -match 'isError: true') 'WriteFile refuses an alternate data stream'
+                & cmd /c mklink /J (Join-Path $outRoot 'jn') $filesRoot | Out-Null
+                $w6 = Invoke-FileTool 'WriteFile' (Join-Path $outRoot 'jn\escaped.txt') @{ content = 'x' }
+                Assert-That ($w6 -match 'isError: true' -and -not (Test-Path -LiteralPath (Join-Path $filesRoot 'escaped.txt'))) 'WriteFile refuses to write through a junction that points outside the write folder'
+                & cmd /c rmdir (Join-Path $outRoot 'jn') | Out-Null
+                $doctorJson = (& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'bin\Test-WinBridgeInstall.ps1') -Json | Out-String)
+                $doctor = $doctorJson | ConvertFrom-Json
+                $fw = @($doctor.checks | Where-Object { $_.name -eq 'files_write' })
+                Assert-That ($fw.Count -eq 1 -and $fw[0].status -eq 'WARN' -and $fw[0].detail -match 'write access is enabled for') 'doctor warns while a write folder exists'
+            } finally {
+                Remove-Item Env:\WINBRIDGE_KEY -ErrorAction SilentlyContinue
+            }
+            & powershell -NoProfile -ExecutionPolicy Bypass -File $setter -Remove -Json | Out-Null
+            Assert-That ($LASTEXITCODE -eq 0) 'Set-WinBridgeFiles.ps1 removes the table'
+            $status = (Invoke-Http -Path '/status' -Key $key).Content | ConvertFrom-Json
+            Assert-That (@($status.builtin_tools) -notcontains 'ReadFile') 'removing [files] removes the file tools'
+            & cmd /c rmdir (Join-Path $filesRoot 'ok\jn') | Out-Null
+            Remove-Item -LiteralPath $filesRoot -Recurse -Force -ErrorAction SilentlyContinue
+        }
+
         Step 'Restarting the Go agent through the supervisor.'
         $pidBefore = (Get-Content -LiteralPath (Join-Path $root 'state\server.pid') -Raw).Trim()
         & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'bin\Restart-WinBridge.ps1') -Json | Out-Null
@@ -347,7 +431,7 @@ try {
         & python (Join-Path $repo 'tools\build_bundle.py') --go-agent $env:WB_GO_AGENT_EXE --allow-no-ssh-key `
             --out-dir $updOut --build-dir (Join-Path $work 'upd-build')
         if ($LASTEXITCODE -ne 0) { throw 'build_bundle.py failed for the update bundle.' }
-        $updZip = Join-Path $updOut 'winbridge-0.1.0-bundle.zip'
+        $updZip = Join-Path $updOut 'winbridge-0.3.0-bundle.zip'
         $updSha = (Get-FileHash -LiteralPath $updZip -Algorithm SHA256).Hash.ToLower()
         $updText = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'bin\Update-WinBridgeGo.ps1') `
             -BundlePath $updZip -Sha256 $updSha -Json -TimeoutSeconds 90 | Out-String
@@ -370,7 +454,7 @@ try {
         & python (Join-Path $repo 'tools\build_bundle.py') --go-agent $badExe --allow-no-ssh-key `
             --out-dir $badOut --build-dir (Join-Path $work 'bad-build')
         if ($LASTEXITCODE -ne 0) { throw 'build_bundle.py failed for the bad bundle.' }
-        $badZip = Join-Path $badOut 'winbridge-0.1.0-bundle.zip'
+        $badZip = Join-Path $badOut 'winbridge-0.3.0-bundle.zip'
         $badSha = (Get-FileHash -LiteralPath $badZip -Algorithm SHA256).Hash.ToLower()
         $installedSha = (Get-FileHash -LiteralPath (Join-Path $root 'app\go\winbridge-agent.exe') -Algorithm SHA256).Hash.ToLower()
         $badText = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'bin\Update-WinBridgeGo.ps1') `

@@ -5,6 +5,52 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.3.0] - 2026-12-12
+
+### Added
+
+- Opt-in job `build-test`: builds and tests a project named in the jobs manifest `projects` registry, unelevated, with a fixed
+  command line and a hash-checked executable. The job exists only when a package declares `projects`.
+- Opt-in job `gpu-bench`: measures an app from the `apps` registry with PresentMon for 5 to 120 s, unelevated, and returns
+  frames, average FPS, 1 % low FPS and p99 frame time as JSON. The job exists only when a package declares `tools.presentmon`.
+- `doctor` checks `presentmon` (missing file, hash mismatch, user not in Performance Log Users) and warns with
+  `projects_write` when a project folder is inside a `[files]` write folder.
+- Opt-in read-only job `events`: lists app crashes and hangs, video driver resets and a closed list of System events from
+  the Application and System logs (never Security), with the profile folder redacted. Each event provider is queried
+  alone, so a GPU vendor's driver missing on the PC counts as zero instead of failing the job. See ADR 0007.
+
+## [0.2.0] - 2026-12-11
+
+### Added
+
+- Opt-in file tools `ListFiles` and `ReadFile`, only when `local.toml` has a `[files]` table with `read_roots`
+  (`Set-WinBridgeFiles.ps1`). They read inside the named folders and nowhere else: paths are checked as text and then on the
+  opened file (links, junctions, 8.3 names, streams and device names are refused). The agent will not start with a folder
+  that is a drive root, the user profile, WinBridge's own folders, `.ssh`, `AppData`, the Start menu, Windows, Program Files
+  or a `PATH` folder. They are built-in tools: `tools_count` stays 9. See ADR 0003.
+- Opt-in `WriteFile`, only for folders listed in `write_roots` (`Set-WinBridgeFiles.ps1 -WriteRoot`). It never replaces a file
+  unless `overwrite=true` (then through a temporary file and a rename), accepts only data extensions (`txt`, `md`, `json`,
+  `csv`, `log`, `xml`, `yaml`, `yml`, `toml`, `ini`, `html`, `png`, `jpg`, `pdf`; the list cannot be changed) and writes
+  through a handle on the checked folder, so a link swapped in meanwhile cannot redirect it. A write folder is also readable;
+  a read folder inside a write folder is refused at start. `doctor` reports `files_write` as a warning while any write folder
+  exists, and as a failure if one is missing.
+
+- `Click`, `Type` and `Shortcut` accept optional `waitMs` (0–10000) and `snapshot` (boolean) parameters to wait and capture in a single call.
+- `Processes` now defaults `limit` to 50 (1–500) and returns `{processes: [...], omitted: N}` so callers know how many entries were truncated.
+- MCP 2026-07-28 support: upgraded `go-sdk` to `v1.9.1`, switched `/mcp` to stateless mode (`server/discover`, still accepting legacy `2025-03-26` `initialize` without session headers), updated server `instructions`, added `idempotentHint` to read-only tools and `Wait`, and added `outputSchema` + `structuredContent` (keeping text `Content`) to `GetSystemInfo`, `Diagnose`, `ListJobs` and `JobStatus`.
+- CLI (`winbridge`) now probes `server/discover` with MCP 2026-07-28 `_meta` and falls back to `2025-03-26` `initialize` only on JSON-RPC `-32601` (method not found).
+- Recipes (MCP prompts) shown in Claude Code as `/mcp__winbridge__<recipe>` and built from the host's real state:
+  `ui-check` (focus a window, act, verify), `remote-build` (run an allowed job, wait, find the first error) and `log-debug`
+  (read the end of a log inside the readable folders). Every argument is optional: without one the recipe has the agent
+  discover the window, job or newest file. A value with spaces goes in quotes, and each argument's help says so.
+- Resource `winbridge://jobs/{id}/log` with the tail of a job's stdout; `JobStatus` and `WaitJob` link it.
+
+### Fixed
+
+- The CLI sends the `Mcp-Name` header for `prompts/get` and `resources/read` too.
+
 ## [0.1.0] - 2026-11-14
 
 First WinBridge release: a fork of winremote-mcp 0.4.24 with a strict profile, reachable only through Tailscale.
@@ -208,7 +254,7 @@ First WinBridge release: a fork of winremote-mcp 0.4.24 with a strict profile, r
 - Resolved runtime failure reported in issue #29:
   `AttributeError: 'FastMCP' object has no attribute '_tool_manager'`.
 
-## [0.3.0] - 2026-02-08
+## winremote-mcp 0.3.0 - 2026-02-08
 
 ### Added
 
@@ -224,7 +270,7 @@ First WinBridge release: a fork of winremote-mcp 0.4.24 with a strict profile, r
 - **Screen Recording**: `ScreenRecord(duration, fps, region)` captures screen activity as animated GIF. Default 3s at 5fps, max 10s. Returns base64 GIF in ImageContent.
 - **Annotated Snapshot**: `AnnotatedSnapshot(max_elements)` takes a screenshot and overlays numbered red labels on interactive UI elements. Helps AI agents visually identify click targets.
 
-## [0.2.0] - 2025-02-08
+## winremote-mcp 0.2.0 - 2025-02-08
 
 ### Added
 
@@ -240,8 +286,9 @@ First WinBridge release: a fork of winremote-mcp 0.4.24 with a strict profile, r
 - Transport options: stdio (default) and streamable-http
 - Better pywin32 error reporting with explicit messages
 
-[0.3.0]: https://github.com/dddabtc/winremote-mcp/releases/tag/v0.3.0
-[0.2.0]: https://github.com/dddabtc/winremote-mcp/releases/tag/v0.2.0
+[0.3.0]: https://github.com/partprogramming09/winbridge/releases/tag/winbridge-v0.3.0
+[0.2.0]: https://github.com/partprogramming09/winbridge/releases/tag/winbridge-v0.2.0
+[0.1.0]: https://github.com/partprogramming09/winbridge/releases/tag/v0.1.0
 
 [0.4.9]: https://github.com/dddabtc/winremote-mcp/releases/tag/v0.4.9
 [0.4.8]: https://github.com/dddabtc/winremote-mcp/releases/tag/v0.4.8

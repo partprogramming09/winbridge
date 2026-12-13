@@ -1,0 +1,11 @@
+{
+  "projects": {
+    "demo": {
+      "path": "C:\\src\\demo",
+      "timeout_s": 600,
+      "build": { "exe": "C:\\Program Files\\Go\\bin\\go.exe", "args": ["build", "./..."] },
+      "test": { "exe": "C:\\Program Files\\Go\\bin\\go.exe", "args": ["test", "./..."] }
+    }
+  },
+  "jobs": {}
+}

@@ -253,6 +253,38 @@ function Stop-WinBridgeStaleServer {
     return $true
 }
 
+# Waits for the supervisor to leave after a stop request, then stops it if its pid file still names a supervisor.
+function Stop-WinBridgeSupervisor {
+    param([int]$WaitSeconds = 20)
+    $pidPath = Get-WinBridgePath 'state\supervisor.pid'
+    $deadline = (Get-Date).AddSeconds($WaitSeconds)
+    # Stop-ScheduledTask ends the supervisor before its finally runs, so its pid file can outlive it: wait on the process.
+    $process = Get-WinBridgeProcessFromPidFile -Path $pidPath
+    while ($null -ne $process -and ((Get-Date) -lt $deadline)) {
+        Start-Sleep -Milliseconds 500
+        $process = Get-WinBridgeProcessFromPidFile -Path $pidPath
+    }
+    if ($null -eq $process) {
+        Remove-Item -LiteralPath $pidPath -Force -ErrorAction SilentlyContinue
+        return $false
+    }
+    # A pid file left by a dead supervisor may name an unrelated process by now.
+    if ([string]$process.CommandLine -notmatch 'supervisor\.ps1') {
+        Remove-Item -LiteralPath $pidPath -Force -ErrorAction SilentlyContinue
+        return $false
+    }
+    try {
+        Stop-Process -Id $process.ProcessId -Force -ErrorAction Stop
+        Wait-Process -Id $process.ProcessId -Timeout 10 -ErrorAction SilentlyContinue
+        Write-WinBridgeWarn ('Stopped supervisor process ' + $process.ProcessId + '.')
+    } catch {
+        Write-WinBridgeWarn ('Could not stop supervisor process: ' + $_.Exception.Message)
+        return $false
+    }
+    Remove-Item -LiteralPath $pidPath -Force -ErrorAction SilentlyContinue
+    return $true
+}
+
 function Quote-WinBridgeArg {
     param([AllowNull()][string]$Value)
     if ($null -eq $Value) { return '""' }
@@ -418,12 +450,20 @@ function Get-WinBridgeTcpListener {
     return @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
 }
 
+# Returns $true when the Go agent runs: state\agent.txt says go, or no Python venv is left. An install moved to Go keeps
+# its old venv, so the venv alone does not mean Python is the running agent.
+function Test-WinBridgeGoSelected {
+    $go = Get-WinBridgePath 'app\go\winbridge-agent.exe'
+    if (-not (Test-Path -LiteralPath $go)) { return $false }
+    if (-not (Test-Path -LiteralPath (Get-WinBridgePath 'app\venv\Scripts\python.exe'))) { return $true }
+    $agentFlag = Get-WinBridgePath 'state\agent.txt'
+    return ((Test-Path -LiteralPath $agentFlag) -and ((Get-Content -LiteralPath $agentFlag -Raw).Trim() -eq 'go'))
+}
+
 function Get-WinBridgeInstalledVersion {
     $python = Get-WinBridgePath 'app\venv\Scripts\python.exe'
     $go = Get-WinBridgePath 'app\go\winbridge-agent.exe'
-    $agentFlag = Get-WinBridgePath 'state\agent.txt'
-    $goSelected = (Test-Path -LiteralPath $go) -and (Test-Path -LiteralPath $agentFlag) -and ((Get-Content -LiteralPath $agentFlag -Raw).Trim() -eq 'go')
-    if ($goSelected -or -not (Test-Path -LiteralPath $python)) {
+    if ((Test-WinBridgeGoSelected) -or -not (Test-Path -LiteralPath $python)) {
         if (-not (Test-Path -LiteralPath $go)) { return $null }
         try {
             $value = & $go --version 2>$null

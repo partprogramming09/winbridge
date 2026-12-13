@@ -146,14 +146,16 @@ func call(t *testing.T, cs *mcp.ClientSession, name string, args map[string]any)
 	return res
 }
 
-// text returns the text of the last content block.
+// text returns the text of the last text block; a trailing resource_link is not text.
 func text(t *testing.T, res *mcp.CallToolResult) string {
 	t.Helper()
-	tc, ok := res.Content[len(res.Content)-1].(*mcp.TextContent)
-	if !ok {
-		t.Fatalf("last block is %T", res.Content[len(res.Content)-1])
+	for i := len(res.Content) - 1; i >= 0; i-- {
+		if tc, ok := res.Content[i].(*mcp.TextContent); ok {
+			return tc.Text
+		}
 	}
-	return tc.Text
+	t.Fatalf("no text block in %d blocks", len(res.Content))
+	return ""
 }
 
 func TestSnapshotSendsTheImageOnceAndNoStructuredCopy(t *testing.T) {
