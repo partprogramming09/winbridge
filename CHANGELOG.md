@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-13
+
+### Changed
+
+- Every agent tool and parameter now has a description written for agents: what it returns, when to use it and when
+  another tool fits better, its limits and defaults, and how it behaves while the Windows session is locked.
+- Tool hints follow what each tool does: `Click`, `Type`, `Move` and `Shortcut` send real input to the focused program and
+  are marked destructive, as are `SubmitJob` and `CancelJob`; `FocusWindow`, `ListFiles` and `ReadFile` are idempotent. MCP
+  clients may ask for confirmation differently.
+- README: a "Using WinBridge with agents" section with the order of use and which tools are destructive.
+- `glama.json` lists the maintainer for the Glama MCP directory.
+- Dependencies: `github.com/google/jsonschema-go` 0.4.3 → 0.4.4 in the agent; in CI, `actions/checkout` 4.3.1 → 7.0.1,
+  `actions/upload-artifact` 4.6.2 → 7.0.2, `actions/download-artifact` 4.3.0 → 8.0.2 and `actions/attest-build-provenance`
+  3.2.0 → 4.2.2.
+
 ## [0.3.0] - 2026-12-12
 
 ### Added
@@ -286,6 +301,7 @@ First WinBridge release: a fork of winremote-mcp 0.4.24 with a strict profile, r
 - Transport options: stdio (default) and streamable-http
 - Better pywin32 error reporting with explicit messages
 
+[0.3.1]: https://github.com/partprogramming09/winbridge/releases/tag/winbridge-v0.3.1
 [0.3.0]: https://github.com/partprogramming09/winbridge/releases/tag/winbridge-v0.3.0
 [0.2.0]: https://github.com/partprogramming09/winbridge/releases/tag/winbridge-v0.2.0
 [0.1.0]: https://github.com/partprogramming09/winbridge/releases/tag/v0.1.0
