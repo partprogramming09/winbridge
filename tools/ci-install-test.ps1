@@ -110,7 +110,7 @@ try {
     & python (Join-Path $repo 'tools\build_bundle.py') --allow-no-ssh-key `
         --out-dir (Join-Path $work 'out') --build-dir (Join-Path $work 'build') --wheelhouse (Join-Path $work 'wheels')
     if ($LASTEXITCODE -ne 0) { throw 'build_bundle.py failed.' }
-    $zip = Join-Path $work 'out\winbridge-0.2.0-bundle.zip'
+    $zip = Join-Path $work 'out\winbridge-0.3.0-bundle.zip'
     & python (Join-Path $repo 'tools\build_bundle.py') --verify $zip | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'The bundle did not verify.' }
     $bundle = Join-Path $work 'bundle'
@@ -212,7 +212,7 @@ try {
         & python (Join-Path $repo 'tools\build_bundle.py') --go-agent $env:WB_GO_AGENT_EXE --allow-no-ssh-key `
             --out-dir $goOut --build-dir (Join-Path $work 'go-build')
         if ($LASTEXITCODE -ne 0) { throw 'build_bundle.py --go-agent failed.' }
-        $goZip = Join-Path $goOut 'winbridge-0.2.0-bundle.zip'
+        $goZip = Join-Path $goOut 'winbridge-0.3.0-bundle.zip'
         & python (Join-Path $repo 'tools\build_bundle.py') --verify $goZip | Out-Null
         if ($LASTEXITCODE -ne 0) { throw 'The Go bundle did not verify.' }
         Write-Host ('[e2e] Go bundle size: ' + (Get-Item -LiteralPath $goZip).Length + ' bytes')
@@ -431,7 +431,7 @@ try {
         & python (Join-Path $repo 'tools\build_bundle.py') --go-agent $env:WB_GO_AGENT_EXE --allow-no-ssh-key `
             --out-dir $updOut --build-dir (Join-Path $work 'upd-build')
         if ($LASTEXITCODE -ne 0) { throw 'build_bundle.py failed for the update bundle.' }
-        $updZip = Join-Path $updOut 'winbridge-0.2.0-bundle.zip'
+        $updZip = Join-Path $updOut 'winbridge-0.3.0-bundle.zip'
         $updSha = (Get-FileHash -LiteralPath $updZip -Algorithm SHA256).Hash.ToLower()
         $updText = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'bin\Update-WinBridgeGo.ps1') `
             -BundlePath $updZip -Sha256 $updSha -Json -TimeoutSeconds 90 | Out-String
@@ -454,7 +454,7 @@ try {
         & python (Join-Path $repo 'tools\build_bundle.py') --go-agent $badExe --allow-no-ssh-key `
             --out-dir $badOut --build-dir (Join-Path $work 'bad-build')
         if ($LASTEXITCODE -ne 0) { throw 'build_bundle.py failed for the bad bundle.' }
-        $badZip = Join-Path $badOut 'winbridge-0.2.0-bundle.zip'
+        $badZip = Join-Path $badOut 'winbridge-0.3.0-bundle.zip'
         $badSha = (Get-FileHash -LiteralPath $badZip -Algorithm SHA256).Hash.ToLower()
         $installedSha = (Get-FileHash -LiteralPath (Join-Path $root 'app\go\winbridge-agent.exe') -Algorithm SHA256).Hash.ToLower()
         $badText = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'bin\Update-WinBridgeGo.ps1') `

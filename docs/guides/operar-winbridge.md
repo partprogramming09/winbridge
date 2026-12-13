@@ -156,7 +156,7 @@ Build the Go agent first (see the README), then pass it with `--go-agent`; this 
 
 ```sh
 uv run python tools/build_bundle.py --go-agent dist-go/winbridge-agent.exe --ssh-public-key-file ~/.ssh/id_ed25519.pub
-uv run python tools/build_bundle.py --verify dist/winbridge-0.2.0-bundle.zip
+uv run python tools/build_bundle.py --verify dist/winbridge-0.3.0-bundle.zip
 ```
 
 Without `--go-agent` the build packs the Python server instead, which needs Windows x64 and CPython 3.12 and has weaker
@@ -271,7 +271,7 @@ All paths below are under `%LOCALAPPDATA%\winbridge` unless noted.
 | Allowlist | `bin\Manage-WinBridgeClients.ps1 -Action list` |
 | Add client | `bin\Manage-WinBridgeClients.ps1 -Action add -Client 100.64.0.2` |
 | Tailnet-wide client rule | `bin\Manage-WinBridgeClients.ps1 -Action tailnet` |
-| Update | `bin\Update-WinBridge.ps1 -WheelPath <wheel> -Sha256 <sha> -ExpectedVersion 0.2.0` |
+| Update | `bin\Update-WinBridge.ps1 -WheelPath <wheel> -Sha256 <sha> -ExpectedVersion 0.3.0` |
 | Remove | elevated `bin\Remove-WinBridge.ps1 -Purge -RemoveFirewall` |
 
 Daily operations do not require elevation. Removal needs elevation for the
@@ -431,7 +431,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\check-ps1.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\test-bootstrap.ps1
 pwsh -NoProfile -File tools\check-ps1.ps1
 python tools\build_bundle.py --allow-no-ssh-key
-python tools\build_bundle.py --verify dist\winbridge-0.2.0-bundle.zip
+python tools\build_bundle.py --verify dist\winbridge-0.3.0-bundle.zip
 ```
 
 The PowerShell contract tests use a throwaway `LOCALAPPDATA` and never touch
