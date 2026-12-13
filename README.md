@@ -228,6 +228,8 @@ instalar en el PC con `bootstrap.ps1`, compilar el cliente, `winbridge hosts add
 `winbridge doctor`). Para actualizar: `winbridge update mypc --bundle winbridge-0.3.2-bundle.zip`. Tu cliente MCP se conecta a
 `http://<dirección-tailscale-del-pc>:8091/mcp` con la cabecera `Authorization: Bearer <clave>`.
 
+> **Nota sobre Docker:** el `Dockerfile` de la raíz solo construye una imagen de descripción por `stdio` para directorios MCP (`winbridge-describe`) y no sirve para controlar un PC.
+
 ### Más información
 
 - [SECURITY.md](SECURITY.md): cómo reportar, la lista completa de riesgos y límites conocidos.
