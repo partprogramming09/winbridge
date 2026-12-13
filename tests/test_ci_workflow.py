@@ -67,3 +67,19 @@ def test_release_workflow_is_least_privilege_and_pinned():
     assert "SHA256SUMS" in publish and "gh release create" in publish and '-R "$GITHUB_REPOSITORY"' in publish
     for artifact in ("winbridge-agent-windows-amd64.exe", "winbridge-darwin-arm64", "winbridge-darwin-amd64"):
         assert artifact in build, artifact
+
+
+def test_release_notes_come_from_a_written_file_for_the_tag():
+    release = _read(WORKFLOWS / "release.yml")
+    build, publish = _job(release, "build"), _job(release, "publish")
+    # The build fails before compiling when the tag has no notes, so a release never goes out with placeholder text.
+    assert 'notes_file="docs/releases/${version}.md"' in build
+    assert 'grep -q "[^[:space:]]" "$notes_file"' in build and "exit 1" in build
+    assert "--notes-file" in publish and "--notes " not in publish
+
+
+def test_current_version_has_release_notes_in_the_standard_shape():
+    version = re.search(r'^version = "([^"]+)"', _read(REPO_ROOT / "pyproject.toml"), re.M).group(1)
+    notes = _read(REPO_ROOT / "docs" / "releases" / f"{version}.md")
+    assert notes.startswith("("), "opens with one line in parentheses"
+    assert "### Proof" in notes and "Not checked:" in notes
