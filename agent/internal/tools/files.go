@@ -26,7 +26,7 @@ func registerFiles(s *mcp.Server, e *Env) {
 	add := func(name, title, desc string, schema map[string]any, readOnly bool, run func(a Args) (any, error)) {
 		s.AddTool(&mcp.Tool{
 			Name: name, Description: desc, InputSchema: schema,
-			Annotations: &mcp.ToolAnnotations{Title: title, ReadOnlyHint: readOnly, OpenWorldHint: &no, DestructiveHint: boolPtr(!readOnly)},
+			Annotations: &mcp.ToolAnnotations{Title: title, ReadOnlyHint: readOnly, IdempotentHint: readOnly, OpenWorldHint: &no, DestructiveHint: boolPtr(!readOnly)},
 		}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			a, err := parseArgs(req.Params.Arguments)
 			if err == nil {

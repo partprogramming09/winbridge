@@ -64,19 +64,47 @@ func TestEveryToolAndParameterIsDescribedAndHinted(t *testing.T) {
 		t.Errorf("expected 23 tools with every group on, got %d", len(byName))
 	}
 
-	for name, want := range map[string]struct{ readOnly, idempotent, destructive bool }{
-		"Snapshot":    {true, true, false},
-		"Click":       {false, false, true},
-		"Type":        {false, false, true},
-		"Move":        {false, false, true},
-		"Scroll":      {false, false, false},
-		"Shortcut":    {false, false, true},
-		"FocusWindow": {false, true, false},
-		"Wait":        {true, true, false},
-		"WriteFile":   {false, false, true},
-		"RunTask":     {false, false, true},
-	} {
-		a := byName[name].Annotations
+	// Every tool is in this table, so a new tool cannot ship without someone deciding its hints.
+	hints := map[string]struct{ readOnly, idempotent, destructive bool }{
+		"Snapshot":       {true, true, false},
+		"Click":          {false, false, true},
+		"Type":           {false, false, true},
+		"Move":           {false, false, true},
+		"Scroll":         {false, false, false},
+		"Shortcut":       {false, false, true},
+		"FocusWindow":    {false, true, false},
+		"Wait":           {true, true, false},
+		"GetSystemInfo":  {true, true, false},
+		"Diagnose":       {true, true, false},
+		"Processes":      {true, true, false},
+		"ListFiles":      {true, true, false},
+		"ReadFile":       {true, true, false},
+		"WriteFile":      {false, false, true},
+		"RunTask":        {false, false, true},
+		"ListJobs":       {true, true, false},
+		"SubmitJob":      {false, false, true},
+		"JobStatus":      {true, true, false},
+		"WaitJob":        {true, true, false},
+		"CancelJob":      {false, true, true},
+		"ListServers":    {true, true, false},
+		"ServerTools":    {true, true, false},
+		"CallServerTool": {false, false, true},
+	}
+	for name := range byName {
+		if _, ok := hints[name]; !ok {
+			t.Errorf("%s: listed but has no expected hints in this test", name)
+		}
+	}
+	for name, want := range hints {
+		tool, ok := byName[name]
+		if !ok {
+			t.Errorf("%s: expected in tools/list, missing", name)
+			continue
+		}
+		a := tool.Annotations
+		if a == nil || a.DestructiveHint == nil {
+			continue // already reported above
+		}
 		if a.ReadOnlyHint != want.readOnly || a.IdempotentHint != want.idempotent || *a.DestructiveHint != want.destructive {
 			t.Errorf("%s: readOnly=%v idempotent=%v destructive=%v, want %+v", name, a.ReadOnlyHint, a.IdempotentHint, *a.DestructiveHint, want)
 		}

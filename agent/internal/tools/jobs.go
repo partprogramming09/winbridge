@@ -70,7 +70,7 @@ func registerJobs(s *mcp.Server, e *Env) {
 		s.AddTool(&mcp.Tool{
 			Name: name, Description: desc, InputSchema: schema, OutputSchema: outputSchemaField(outputSchema),
 			Annotations: &mcp.ToolAnnotations{
-				Title: title, ReadOnlyHint: readOnly, IdempotentHint: readOnly || name == "CancelJob", OpenWorldHint: &no, DestructiveHint: boolPtr(false),
+				Title: title, ReadOnlyHint: readOnly, IdempotentHint: readOnly || name == "CancelJob", OpenWorldHint: &no, DestructiveHint: boolPtr(!readOnly), // starting or cancelling a job cannot be undone
 			},
 		}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			a, err := parseArgs(req.Params.Arguments)
