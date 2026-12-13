@@ -19,7 +19,7 @@ Que necesitas
 Pasos
 -----
 1. Verifica el SHA-256 del ZIP contra el valor que te dio el Mac:
-     Get-FileHash .\winbridge-0.3.0-bundle.zip -Algorithm SHA256
+     Get-FileHash .\winbridge-0.3.1-bundle.zip -Algorithm SHA256
 2. Descomprime el ZIP completo en una carpeta local (por ejemplo, Escritorio).
 3. Abre PowerShell como administrador en esa carpeta:
      Click derecho > Abrir PowerShell aqui, o
