@@ -19,6 +19,7 @@ WinBridge:
 - [adr/0003-herramientas-de-archivos-opt-in.md](adr/0003-herramientas-de-archivos-opt-in.md): ¿Por qué hay herramientas de archivos opcionales y cómo se acotan por carpetas?
 - [adr/0007-trabajo-events-solo-lectura.md](adr/0007-trabajo-events-solo-lectura.md): ¿Por qué el trabajo `events` solo lee cierres, cuelgues y fallos del sistema, y nunca el registro Security?
 - [adr/0008-imagen-de-descripcion-para-directorios.md](adr/0008-imagen-de-descripcion-para-directorios.md): ¿Por qué la imagen Docker solo describe las herramientas por stdio sin abrir puertos ni controlar un PC?
+- [adr/0009-skill-servida-por-el-agente.md](adr/0009-skill-servida-por-el-agente.md): ¿Cómo recibe un agente la skill de WinBridge sin instalarla a mano? (propuesta)
 
 Heredados de upstream (`winremote-mcp 0.4.24`; describen el servidor Python original y no están verificados para el perfil estricto):
 
