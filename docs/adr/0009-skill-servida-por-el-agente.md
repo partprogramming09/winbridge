@@ -1,7 +1,7 @@
 # 0009. La skill de WinBridge servida por el propio agente (extensión Skills de MCP)
 
 **Lector:** personas
-**Estado:** Propuesta (amplía los recursos de solo lectura del ADR 0005 solo en lo que dice aquí; no añade herramientas)
+**Estado:** Aceptada (2026-12-13; amplía los recursos de solo lectura del ADR 0005 solo en lo que dice aquí; no añade herramientas)
 **Fecha:** 2026-12-13
 
 ## Contexto
@@ -55,3 +55,17 @@ soporta la revisión `2026-07-28` (`server/discover`), que es la que exige la ex
 - **Prompts MCP (ADR 0005).** Ya existen como recetas, pero el cliente no los carga como skill ni los ofrece solo.
 - **Leer `SKILL.md` del disco del PC.** Añadiría una ruta legible por la red y un contenido que puede cambiar sin que
   cambie el agente.
+
+## Resultado (2026-12-13)
+
+- El agente Go declara `io.modelcontextprotocol/skills`, responde `skills/list` y `skills/get`, y sirve
+  `skill://winbridge/SKILL.md` por `resources/read` con MIME `text/markdown`. Cada entrada lleva `digest` (SHA-256),
+  `size`, `ttlMs` 300000 y `cacheScope` public.
+- El texto está incrustado en el paquete `agent/internal/skills/` (copia de `skill/claude/winbridge/SKILL.md`); un test
+  falla si la copia difiere del original.
+- Se activa con `server.Options.Skills` en `winbridge-agent`. La imagen de solo descripción (`winbridge-describe`) no la
+  anuncia.
+- No añade herramientas: el perfil estricto sigue en 9.
+- Probado en el PC real el 2026-12-13 (versión 0.3.2+45aab98).
+- **Limitación:** Claude Code 2.1.346 todavía no pide `skills/list`, aunque negocia el protocolo 2026-07-28. En ese
+  cliente la vía sigue siendo el enlace `~/.claude/skills/winbridge` al directorio `skill/claude/winbridge` del repo.

@@ -160,6 +160,19 @@ Cuando la llamada tiene éxito, ambas añaden tras el bloque de texto JSON un bl
 `winbridge://jobs/<id>/log` (nombre `job-<id>-log`, `text/plain`). El texto JSON no cambia. El cliente `winbridge` solo une
 los bloques de texto, así que su salida tampoco cambia.
 
+## Skill servida por el agente (ADR 0009)
+
+Tampoco añade herramientas. Ver el [ADR 0009](adr/0009-skill-servida-por-el-agente.md).
+
+- `initialize` y `server/discover` declaran la extensión `io.modelcontextprotocol/skills` con objeto vacío. La imagen de
+  solo descripción no la declara.
+- `skills/list` devuelve una sola entrada; `skills/get` con su URI devuelve la misma. Cada entrada lleva `uri`
+  (`skill://winbridge/SKILL.md`), `frontmatter` y `resources` con `digest` (`sha256:<hex>`) y `size` en bytes. El
+  resultado lleva `resultType: "complete"`, `ttlMs: 300000` y `cacheScope: "public"`.
+- `skills/list` con `cursor`, y `skills/get` con una URI desconocida o vacía, devuelven error `-32602`.
+- `resources/read` de `skill://winbridge/SKILL.md` devuelve el texto (`text/markdown`), el mismo que da el `digest`. Por
+  HTTP exige la cabecera `Mcp-Name` igual a la URI. Otra URI `skill://` devuelve `-32602`.
+
 ## Fuera del contrato
 
 OAuth, las otras 36 herramientas, `--allow-insecure-remote`, el transporte stdio y la configuración por línea de

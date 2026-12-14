@@ -148,6 +148,8 @@ clients may ask you to confirm them. `Snapshot`, `Wait`, `GetSystemInfo` and `Di
 `Files`, `Jobs` and `Gateway` tools appear only when the PC owner enables them in the agent's configuration, each limited to
 the folders, jobs or child servers listed there.
 
+The agent also serves the `winbridge` skill over MCP ([ADR 0009](docs/adr/0009-skill-servida-por-el-agente.md)); Claude Code still installs it with a link to `skill/claude/winbridge`.
+
 ### Learn more
 
 - [SECURITY.md](SECURITY.md): reporting, the full list of risks and known limits.

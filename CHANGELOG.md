@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The agent serves the `winbridge` skill through the MCP Skills extension (`skills/list`, `skills/get` and
+  `resources/read` on `skill://winbridge/SKILL.md`), see ADR 0009. It adds no tools. Claude Code 2.1.346 does not
+  request `skills/list` yet, so there the skill is still installed with a link to `skill/claude/winbridge`.
+
 ## [0.3.2] - 2026-12-13
 
 ### Fixed
