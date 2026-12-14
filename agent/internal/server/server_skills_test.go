@@ -1,6 +1,8 @@
 package server_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -150,5 +152,105 @@ func TestSkillsDoesNotChangeToolsList(t *testing.T) {
 	with := listTools(true)
 	if !reflect.DeepEqual(without, with) {
 		t.Fatalf("tools/list changed with Skills enabled:\nwithout: %v\nwith:    %v", without, with)
+	}
+}
+
+func TestSkillsHTTPListGetAndRead(t *testing.T) {
+	srv := startWithSkills(t, true)
+
+	// resources/read with Mcp-Name header returns the embedded skill bytes.
+	readResp := postMCP(t, srv.URL, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "resources/read",
+		"params":  map[string]any{"uri": skills.SkillURI, "_meta": meta2026(nil)},
+	}, map[string]string{
+		"MCP-Protocol-Version": "2026-07-28",
+		"Mcp-Method":           "resources/read",
+		"Mcp-Name":             skills.SkillURI,
+	})
+	if readResp.StatusCode != http.StatusOK {
+		t.Fatalf("resources/read status %d", readResp.StatusCode)
+	}
+	readMsg := readRPCBody(t, readResp)
+	if readMsg["error"] != nil {
+		t.Fatalf("resources/read error: %v", readMsg["error"])
+	}
+	contents := readMsg["result"].(map[string]any)["contents"].([]any)
+	if len(contents) != 1 {
+		t.Fatalf("resources/read contents = %d, want 1", len(contents))
+	}
+	body := []byte(contents[0].(map[string]any)["text"].(string))
+	sum := sha256.Sum256(body)
+	wantDigest := "sha256:" + hex.EncodeToString(sum[:])
+
+	// skills/list returns 1 entry with digest and size matching resources/read.
+	listResp := postMCP(t, srv.URL, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "skills/list",
+		"params":  map[string]any{"_meta": meta2026(nil)},
+	}, map[string]string{
+		"MCP-Protocol-Version": "2026-07-28",
+		"Mcp-Method":           "skills/list",
+	})
+	if listResp.StatusCode != http.StatusOK {
+		t.Fatalf("skills/list status %d", listResp.StatusCode)
+	}
+	listMsg := readRPCBody(t, listResp)
+	if listMsg["error"] != nil {
+		t.Fatalf("skills/list error: %v", listMsg["error"])
+	}
+	entries := listMsg["result"].(map[string]any)["skills"].([]any)
+	if len(entries) != 1 {
+		t.Fatalf("skills/list entries = %d, want 1", len(entries))
+	}
+	entry := entries[0].(map[string]any)
+	manifest := entry["resources"].([]any)[0].(map[string]any)
+	if manifest["digest"] != wantDigest {
+		t.Fatalf("manifest digest = %v, want %q", manifest["digest"], wantDigest)
+	}
+	if manifest["size"] != float64(len(body)) {
+		t.Fatalf("manifest size = %v, want %d", manifest["size"], len(body))
+	}
+
+	// skills/get with the same URI returns the same entry.
+	getResp := postMCP(t, srv.URL, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      3,
+		"method":  "skills/get",
+		"params":  map[string]any{"uri": skills.SkillURI, "_meta": meta2026(nil)},
+	}, map[string]string{
+		"MCP-Protocol-Version": "2026-07-28",
+		"Mcp-Method":           "skills/get",
+	})
+	if getResp.StatusCode != http.StatusOK {
+		t.Fatalf("skills/get status %d", getResp.StatusCode)
+	}
+	getMsg := readRPCBody(t, getResp)
+	if getMsg["error"] != nil {
+		t.Fatalf("skills/get error: %v", getMsg["error"])
+	}
+	if !reflect.DeepEqual(getMsg["result"].(map[string]any)["skill"], entry) {
+		t.Fatalf("skills/get entry differs from skills/list:\ngot:  %#v\nwant: %#v", getMsg["result"].(map[string]any)["skill"], entry)
+	}
+
+	// resources/read without Mcp-Name header returns -32020.
+	noNameResp := postMCP(t, srv.URL, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      4,
+		"method":  "resources/read",
+		"params":  map[string]any{"uri": skills.SkillURI, "_meta": meta2026(nil)},
+	}, map[string]string{
+		"MCP-Protocol-Version": "2026-07-28",
+		"Mcp-Method":           "resources/read",
+	})
+	noNameMsg := readRPCBody(t, noNameResp)
+	errObj, ok := noNameMsg["error"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected error without Mcp-Name header, got %v", noNameMsg)
+	}
+	if errObj["code"] != float64(-32020) {
+		t.Fatalf("expected -32020 without Mcp-Name header, got %v", errObj)
 	}
 }
