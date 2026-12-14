@@ -172,6 +172,19 @@ jobs:
           go build -ldflags "-s -w" -o /tmp/winbridge-agent.exe ./cmd/winbridge-agent
           go build -ldflags "-s -w" -o /tmp/desktop-check.exe ./cmd/desktop-check
 
+  describe-image:
+    name: Describe-only image (Docker smoke)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          persist-credentials: false
+      - name: Build the image the way directories such as Glama do
+        run: docker build -t winbridge-describe:ci .
+      - name: List the tools over stdio and check their schemas
+        run: python3 -I tools/smoke_describe_image.py winbridge-describe:ci
+
   windows-contract:
     needs: changes
     if: needs.changes.outputs.windows == 'true'
