@@ -6,8 +6,10 @@ and refuses a tool call; exits 1 with the reason otherwise.
 """
 
 import json
+import queue
 import subprocess
 import sys
+import threading
 
 EXPECTED_TOOLS = {
     "Snapshot",
@@ -20,6 +22,8 @@ EXPECTED_TOOLS = {
     "Wait",
     "GetSystemInfo",
 }
+REPLY_TIMEOUT_S = 30
+DESCRIBE_ONLY_TEXT = "this image only describes the tools"
 HINTS = ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint")
 
 
@@ -50,6 +54,13 @@ def check_catalog(tools: list) -> list[str]:
     return problems
 
 
+def pump(stream, lines: queue.Queue) -> None:
+    """Copies each stdout line into the queue, then an empty string at end of file."""
+    for line in stream:
+        lines.put(line)
+    lines.put("")
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(__doc__, file=sys.stderr)
@@ -76,36 +87,63 @@ def main() -> int:
         stderr=subprocess.PIPE,
         text=True,
     )
-    # The server drops unanswered requests when stdin closes, so wait for each reply before sending the next.
-    replies = {}
+    lines: queue.Queue = queue.Queue()
+    # A reader thread lets every wait have a deadline: a silent container fails the check instead of hanging CI.
+    threading.Thread(target=pump, args=(proc.stdout, lines), daemon=True).start()
+    replies, problems = {}, []
     try:
+        # The server drops unanswered requests when stdin closes, so wait for each reply before sending the next.
         for request in requests:
             proc.stdin.write(json.dumps(request) + "\n")
             proc.stdin.flush()
             while "id" in request and request["id"] not in replies:
-                line = proc.stdout.readline()
+                try:
+                    line = lines.get(timeout=REPLY_TIMEOUT_S)
+                except queue.Empty:
+                    problems.append(f"no reply to {request['method']} within {REPLY_TIMEOUT_S} s")
+                    break
                 if not line:
                     break
-                msg = json.loads(line)
-                if "id" in msg:
+                try:
+                    msg = json.loads(line)
+                except json.JSONDecodeError:
+                    problems.append(f"stdout line is not JSON-RPC: {line.strip()[:200]!r}")
+                    continue
+                # Requests and notifications from the server carry a method; only responses answer ours.
+                if "id" in msg and "method" not in msg:
                     replies[msg["id"]] = msg
+            if problems:
+                break
     finally:
         proc.stdin.close()
-        _, stderr = proc.communicate(timeout=60)
-    if set(replies) != {1, 2, 3}:
-        print(f"expected replies to ids 1-3, got {sorted(replies)}; stderr: {stderr.strip()}", file=sys.stderr)
-        return 1
+        try:
+            _, stderr = proc.communicate(timeout=REPLY_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            _, stderr = proc.communicate()
+    if problems or set(replies) != {1, 2, 3}:
+        problems.append(f"expected replies to ids 1-3, got {sorted(replies)}; stderr: {stderr.strip()}")
+        return report(problems)
 
-    problems = check_catalog(replies[2].get("result", {}).get("tools", []))
-    call = replies[3].get("result", {})
-    if not call.get("isError"):
-        problems.append("tools/call must be refused with isError in the describe-only image")
+    init = replies[1].get("result") or {}
+    if not init.get("serverInfo", {}).get("name"):
+        problems.append(f"initialize failed: {replies[1].get('error')}")
+    tools = (replies[2].get("result") or {}).get("tools", [])
+    problems += check_catalog(tools)
+    call = replies[3].get("result") or {}
+    text = " ".join(c.get("text", "") for c in call.get("content", []))
+    if not call.get("isError") or DESCRIBE_ONLY_TEXT not in text:
+        problems.append(f"tools/call must be refused with the describe-only message, got {call or replies[3]}")
+    if problems:
+        return report(problems)
+    print(f"ok: server {init['serverInfo']['name']}, {len(tools)} tools, tool calls refused")
+    return 0
+
+
+def report(problems: list[str]) -> int:
     for p in problems:
         print(p, file=sys.stderr)
-    if problems:
-        return 1
-    print(f"ok: server {replies[1]['result']['serverInfo']['name']}, {len(EXPECTED_TOOLS)} tools, tool calls refused")
-    return 0
+    return 1
 
 
 if __name__ == "__main__":
