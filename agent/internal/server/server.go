@@ -14,6 +14,7 @@ import (
 	"github.com/partprogramming09/winbridge/agent/internal/procs"
 	"github.com/partprogramming09/winbridge/agent/internal/profile"
 	"github.com/partprogramming09/winbridge/agent/internal/prompts"
+	"github.com/partprogramming09/winbridge/agent/internal/skills"
 	"github.com/partprogramming09/winbridge/agent/internal/tools"
 )
 
@@ -33,6 +34,7 @@ type Options struct {
 	Procs     procs.Lister                      // nil leaves the Processes tool out
 	Diag      func(logLines int) map[string]any // nil leaves the Diagnose tool out
 	Strict    bool
+	Skills    bool // true advertises the MCP Skills extension and serves the embedded skill
 }
 
 // maxRequestBytes bounds a request body: the largest legitimate one is a Type call of 100000 characters.
@@ -113,8 +115,16 @@ func NewMCPServer(o Options) *mcp.Server {
 }
 
 func newMCPServer(o Options) (*mcp.Server, []string) {
-	mcpServer := mcp.NewServer(&mcp.Implementation{Name: "winbridge-mcp", Version: o.Version},
-		&mcp.ServerOptions{Instructions: instructions(o)})
+	opts := &mcp.ServerOptions{Instructions: instructions(o)}
+	if o.Skills {
+		opts.Capabilities = skills.Capabilities()
+	}
+	mcpServer := mcp.NewServer(&mcp.Implementation{Name: "winbridge-mcp", Version: o.Version}, opts)
+	if o.Skills {
+		if err := skills.Register(mcpServer); err != nil {
+			panic("skills.Register: " + err.Error())
+		}
+	}
 	env := tools.NewEnv(o.Desktop)
 	env.Tasks = o.Tasks
 	env.Gateway = o.Gateway

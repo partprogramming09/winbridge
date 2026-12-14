@@ -144,6 +144,7 @@ func run(args []string, getenv func(string) string) error {
 	}
 	opts := server.Options{
 		Version: version, Upstream: upstream, Key: key, Allowlist: allow, Desktop: dsk, Tools: tools, Strict: strict,
+		Skills: true,
 	}
 	if runner != nil {
 		opts.Tasks = runner
