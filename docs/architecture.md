@@ -1,7 +1,7 @@
 # Arquitectura de WinBridge
 
 **Lector:** personas
-**Última revisión:** 2026-12-11
+**Última revisión:** 2026-12-13
 
 WinBridge convierte un PC con Windows en un punto de soporte estrecho, accesible solo por Tailscale, para una Mac de
 confianza. La Mac ve el escritorio y lo maneja con pocas herramientas MCP; no hay shell remoto, y leer o escribir
@@ -41,6 +41,13 @@ la herramienta lo dice en vez de devolver un éxito falso. Nada de esto abre un 
 | Ejecutor de trabajos | `bootstrap/jobs/` | Tarea elevada aparte que corre un conjunto cerrado de scripts. Ver [JOBS.md](JOBS.md) |
 | Pasarela MCP | `agent/internal/gateway/` | Llama a herramientas de otros servidores MCP locales, solo los configurados. Ver [GATEWAY.md](GATEWAY.md) |
 | Recetas y recurso de log | `agent/internal/prompts/`, `agent/internal/tools/jobs.go` | Tres prompts MCP (`ui-check`, `remote-build`, `log-debug`) que encadenan herramientas ya expuestas, y el recurso `winbridge://jobs/{id}/log` con la salida de un trabajo. No añaden herramientas ni poderes. Ver [ADR 0005](adr/0005-recetas-y-recursos-de-solo-lectura.md) |
+
+El propio agente también sirve la skill de uso por la extensión MCP `io.modelcontextprotocol/skills` (ADR 0009):
+`skills/list` y `skills/get` devuelven una sola skill, `skill://winbridge/SKILL.md`, y `resources/read` entrega su texto.
+El texto va incrustado en el binario desde el paquete `agent/internal/skills/`, que es una copia de
+`skill/claude/winbridge/SKILL.md`; un test falla si las dos difieren. El manifiesto lleva el SHA-256 y el tamaño del
+archivo. No añade herramientas ni lee nada del disco del PC. Claude Code 2.1.346 todavía no pide `skills/list`, así que
+en ese cliente la skill se sigue instalando con un enlace al directorio `skill/claude/winbridge`.
 
 En el PC, una tarea programada al iniciar sesión arranca un supervisor, y el supervisor arranca el servidor. La clave
 vive en el Credential Manager de Windows y el supervisor la pasa al servidor por variable de entorno, nunca por la
